@@ -43,6 +43,13 @@ chmod +x "$APP/Contents/MacOS/Spefi" "$APP/Contents/MacOS/spefi-tun"
 codesign --force --sign - "$APP/Contents/MacOS/spefi-tun"
 codesign --force --sign - "$APP"
 
+STAGE="$OUT/dmg"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/Spefi.app"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -volname Spefi -srcfolder "$STAGE" -ov -format UDZO "../../public/downloads/Spefi.dmg"
+
 echo "Built $APP"
 echo "IOKit is linked into spefi-tun. No USB entitlement is required for this ad-hoc, unsandboxed helper."
 echo "Right-click Spefi.app → Open the first time (ad-hoc signature)."

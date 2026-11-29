@@ -29,7 +29,7 @@ enum MenuMark {
             paintMark(size: side, solid: live, background: false)
             return true
         }
-        image.isTemplate = false
+        image.isTemplate = true
         return image
     }
 }
@@ -128,36 +128,18 @@ private func shape(_ curves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFl
 
 private func paintMark(size: CGFloat, solid: Bool, background: Bool) {
     let scale = size / 108
-    if background, let ctx = NSGraphicsContext.current?.cgContext {
-        let colors = [
-            CGColor(srgbRed: 106.0 / 255, green: 104.0 / 255, blue: 108.0 / 255, alpha: 1),
-            CGColor(srgbRed: 238.0 / 255, green: 238.0 / 255, blue: 238.0 / 255, alpha: 1),
-        ] as CFArray
-        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        if let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1]) {
-            ctx.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: 0, y: size * 0.5),
-                end: CGPoint(x: size, y: size * 0.5),
-                options: []
-            )
-        }
-    }
     let orange = shape(orangeCurves, scale: scale, size: size)
     let blue = shape(blueCurves, scale: scale, size: size)
-    let orangeColor = NSColor(srgbRed: 238.0 / 255, green: 143.0 / 255, blue: 16.0 / 255, alpha: 1)
-    let blueColor = NSColor(srgbRed: 62.0 / 255, green: 180.0 / 255, blue: 247.0 / 255, alpha: 1)
+    let ink = NSColor.black
     if solid {
-        orangeColor.setFill()
+        ink.setFill()
         orange.fill()
-        blueColor.setFill()
         blue.fill()
     } else {
-        orange.lineWidth = max(1, size * 0.045)
-        blue.lineWidth = max(1, size * 0.045)
-        orangeColor.setStroke()
+        orange.lineWidth = max(1.15, size * 0.07)
+        blue.lineWidth = max(1.15, size * 0.07)
+        ink.setStroke()
         orange.stroke()
-        blueColor.setStroke()
         blue.stroke()
     }
 }

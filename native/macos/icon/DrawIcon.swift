@@ -96,19 +96,8 @@ private func shape(_ curves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFl
 private func paintMark(size: CGFloat, solid: Bool, background: Bool) {
     let scale = size / 108
     if background, let ctx = NSGraphicsContext.current?.cgContext {
-        let colors = [
-            CGColor(srgbRed: 106.0 / 255, green: 104.0 / 255, blue: 108.0 / 255, alpha: 1),
-            CGColor(srgbRed: 238.0 / 255, green: 238.0 / 255, blue: 238.0 / 255, alpha: 1),
-        ] as CFArray
-        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        if let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1]) {
-            ctx.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: 0, y: size * 0.5),
-                end: CGPoint(x: size, y: size * 0.5),
-                options: []
-            )
-        }
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
     }
     let orange = shape(orangeCurves, scale: scale, size: size)
     let blue = shape(blueCurves, scale: scale, size: size)
