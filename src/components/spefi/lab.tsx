@@ -40,7 +40,7 @@ export function Lab() {
   const [awake, setAwake] = useState(true);
   const [dev, setDev] = useState(false);
   const [aoa, setAoa] = useState(true);
-  const [tab, setTab] = useState<"identity" | "hex" | "routes">("identity");
+  const [tab, setTab] = useState<"identity" | "hex" | "routes" | "open">("identity");
   const [frame, setFrame] = useState(0);
   const [step, setStep] = useState(-1);
   const [clock, setClock] = useState(0);
@@ -180,8 +180,8 @@ export function Lab() {
             <p className="stamp">Connection manifest</p>
             <span className="font-mono text-[10px] tracking-widest text-dim">USB DESCRIPTOR</span>
           </div>
-          <div className="mt-4 flex gap-2" role="tablist">
-            {(["identity", "hex", "routes"] as const).map((item) => (
+          <div className="mt-4 flex flex-wrap gap-2" role="tablist">
+            {(["identity", "hex", "routes", "open"] as const).map((item) => (
               <button
                 key={item}
                 type="button"
@@ -217,6 +217,7 @@ export function Lab() {
               </div>
             )}
             {tab === "routes" && <Routes aoa={aoa} dev={dev} wifi={wifi} awake={awake} />}
+            {tab === "open" && <OpenMac />}
           </div>
         </div>
       </div>
@@ -283,6 +284,30 @@ function Identity() {
         ))}
       </tbody>
     </table>
+  );
+}
+
+function OpenMac() {
+  return (
+    <div className="flex flex-col gap-4 text-sm leading-relaxed text-steel">
+      <p>
+        macOS blocks the first launch. The app is ad-hoc signed, not notarized, and the browser marks the download as quarantined.
+      </p>
+      <div>
+        <p className="font-mono text-[11px] uppercase tracking-widest text-dim">System Settings</p>
+        <ol className="mt-2 flex flex-col gap-1.5">
+          <li>Click Done. Do not click Move to Bin.</li>
+          <li>Open System Settings, then Privacy & Security.</li>
+          <li>Under Security, click Open Anyway next to “Spefi”.</li>
+          <li>Enter your password and confirm Open. The mark stays in the menu bar.</li>
+        </ol>
+      </div>
+      <div>
+        <p className="font-mono text-[11px] uppercase tracking-widest text-dim">Or strip the quarantine flag</p>
+        <pre className="mt-2 overflow-x-auto font-mono text-xs leading-6 text-sapphire">{`xattr -dr com.apple.quarantine /Applications/Spefi.app
+open /Applications/Spefi.app`}</pre>
+      </div>
+    </div>
   );
 }
 
