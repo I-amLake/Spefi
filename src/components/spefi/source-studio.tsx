@@ -1,73 +1,105 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { sourceFiles, type SourceFile } from "@/lib/spefi-files";
-import { highlight } from "./highlight";
 
 const spring = { type: "spring" as const, stiffness: 360, damping: 30, mass: 0.8 };
 
-const GROUPS: { id: string; label: string; test: (file: SourceFile) => boolean }[] = [
-  { id: "tun", label: "macOS · spefi-tun", test: (file) => file.path.includes("/Tun/") || file.path.endsWith("build.sh") },
-  { id: "swift", label: "macOS · Swift", test: (file) => file.path.endsWith(".swift") && !file.path.includes("/Tun/") },
-  { id: "kt", label: "Android · Kotlin", test: (file) => file.path.endsWith(".kt") },
-  { id: "xml", label: "Android · XML", test: (file) => file.platform === "android" && !file.path.endsWith(".kt") },
-  { id: "doc", label: "Notes", test: (file) => file.platform === "doc" || file.path.endsWith(".plist") || file.path.endsWith(".entitlements") },
+const GROUPS: { id: string; label: string; blurb: string; test: (file: SourceFile) => boolean }[] = [
+  {
+    id: "tun",
+    label: "macOS · spefi-tun",
+    blurb: "The quiet helper on the Mac. It holds the cable and the internet path. You only click the menu-bar icon.",
+    test: (file) => file.path.includes("/Tun/") || file.path.endsWith("build.sh"),
+  },
+  {
+    id: "swift",
+    label: "macOS · Swift",
+    blurb: "The menu-bar app. This is the part you see, and the spare system extension that a normal build does not use.",
+    test: (file) => file.path.endsWith(".swift") && !file.path.includes("/Tun/"),
+  },
+  {
+    id: "kt",
+    label: "Android · Kotlin",
+    blurb: "The phone app. One start button, then it stays awake and shares the mobile connection.",
+    test: (file) => file.path.endsWith(".kt"),
+  },
+  {
+    id: "xml",
+    label: "Android · XML",
+    blurb: "The phone’s screen, words, icon, and the note that tells Android this cable belongs to Spefi.",
+    test: (file) => file.platform === "android" && !file.path.endsWith(".kt"),
+  },
+  {
+    id: "doc",
+    label: "Notes",
+    blurb: "The short readme, plus the paperwork macOS reads when the app opens.",
+    test: (file) => file.platform === "doc" || file.path.endsWith(".plist") || file.path.endsWith(".entitlements"),
+  },
 ];
+
+const NOTES: Record<string, string> = {
+  "README.md": "A short introduction: what Spefi is, and the order to open the two apps.",
+  "android/settings.gradle.kts": "Tells Android Studio which folders belong to the phone project.",
+  "android/build.gradle.kts": "Shared build settings for that project.",
+  "android/gradle.properties": "A few switches the build reads before it starts.",
+  "android/app/build.gradle.kts": "The phone app’s name, and the Android versions it runs on.",
+  "android/app/src/main/AndroidManifest.xml": "What the phone app is allowed to do: stay awake, use the network, and open when the cable is plugged in.",
+  "android/.../Protocol.kt": "The shared language both sides use, so a message from the Mac still makes sense on the phone.",
+  "android/.../RelayServer.kt": "The phone’s switchboard. It takes each request from the Mac and opens a real connection on mobile data.",
+  "android/.../CellularBinder.kt": "Keeps that connection on the mobile network, even if the phone’s Wi-Fi is on.",
+  "android/.../TetherService.kt": "Stays running in the background with a notification, so the phone does not fall asleep mid-transfer.",
+  "android/.../MainActivity.kt": "The screen on the phone, with start and stop.",
+  "android/.../activity_main.xml": "How that screen is laid out.",
+  "android/.../strings.xml": "The words on the phone screen.",
+  "android/.../themes.xml": "The phone screen’s colors and type.",
+  "android/.../ic_launcher.xml": "The phone’s app icon.",
+  "android/.../accessory_filter.xml": "How the phone recognizes the cable as Spefi and offers to open the app.",
+  "android/.../AoaIdentity.kt": "The name the phone expects the Mac to use when it introduces itself.",
+  "android/.../AccessoryReader.kt": "Reads the cable in large pieces so no part of a message is dropped.",
+  "android/.../ic_launcher_foreground.xml": "The front of the phone icon.",
+  "android/.../ic_launcher_background.xml": "The back of the phone icon.",
+  "android/.../mipmap/ic_launcher.xml": "The adaptive icon Android shows on the home screen.",
+  "macos/build.sh": "Builds the Mac app with one command. No paid developer account.",
+  "macos/Info.plist": "The Mac app’s name, and the fact that it lives in the menu bar.",
+  "macos/PacketTunnel.Info.plist": "Paperwork for a spare system extension. The normal app does not use it.",
+  "macos/Spefi.entitlements": "What the normal Mac app is allowed to do. The cable needs nothing extra.",
+  "macos/PacketTunnel.entitlements": "A permission only a paid Apple account can grant. Left unused.",
+  "macos/Sources/Shared/Protocol.swift": "The Mac’s copy of the same message language the phone speaks.",
+  "macos/Sources/Shared/Checksum.swift": "Checks that each network packet is intact.",
+  "macos/Sources/Shared/FrameLink.swift": "A backup cable path, only if you turn the debug option on.",
+  "macos/Sources/Shared/NatEngine.swift": "Lets Mac apps think they are online, while the phone makes the real connections.",
+  "macos/Sources/Tun/Utun.swift": "Opens a stand-in network port so the Mac’s Wi-Fi can stay off.",
+  "macos/Sources/Tun/Routes.swift": "Points the Mac’s internet at that port, and puts the old path back when you unplug.",
+  "macos/Sources/Tun/aoa.h": "The introduction the Mac sends down the cable, and the commands that start it.",
+  "macos/Sources/Tun/aoa.c": "Speaks USB to the phone and asks it to switch into tether mode.",
+  "macos/Sources/Tun/AoaLink.swift": "The Mac’s side of the cable once the phone has switched.",
+  "macos/Sources/Tun/main.swift": "Starts the link, watches it, and drops everything the moment the cable leaves.",
+  "macos/icon/DrawIcon.swift": "Draws the icon in the menu bar.",
+  "macos/Sources/App/SpefiApp.swift": "The Mac app itself.",
+  "macos/Sources/App/MenuContentView.swift": "The panel that opens when you click the menu-bar icon.",
+  "macos/Sources/App/AppModel.swift": "Remembers if you are connected, and asks for your Mac password only the first time.",
+  "macos/Sources/Extension/PacketTunnelProvider.swift": "An unused alternate path. It needs a paid Apple developer account.",
+};
 
 export function SourceStudio() {
   const [group, setGroup] = useState(GROUPS[0].id);
-  const files = useMemo(() => {
-    const spec = GROUPS.find((item) => item.id === group) ?? GROUPS[0];
-    return sourceFiles.filter(spec.test);
-  }, [group]);
+  const spec = GROUPS.find((item) => item.id === group) ?? GROUPS[0];
+  const files = useMemo(() => sourceFiles.filter(spec.test), [spec]);
   const [selected, setSelected] = useState(files[0]?.path ?? "");
   const active = files.find((file) => file.path === selected) ?? files[0];
-  const [copied, setCopied] = useState(false);
-  const [track, setTrack] = useState<"adhoc" | "paid">("adhoc");
-  const [openGotcha, setOpenGotcha] = useState<string | null>("accessories");
 
   useEffect(() => {
     if (!files.some((file) => file.path === selected) && files[0]) setSelected(files[0].path);
   }, [files, selected]);
 
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key.toLowerCase() !== "c" || event.metaKey || event.ctrlKey || event.altKey) return;
-      const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const node = document.getElementById("source");
-      if (!node) return;
-      const rect = node.getBoundingClientRect();
-      if (rect.top > window.innerHeight * 0.75 || rect.bottom < 0) return;
-      event.preventDefault();
-      void copy();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
-  async function copy() {
-    if (!active) return;
-    try {
-      await navigator.clipboard.writeText(active.body);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
-    } catch {
-      setCopied(false);
-    }
-  }
-
-  const html = useMemo(() => highlight(active?.body ?? ""), [active]);
-
   return (
     <section id="source" className="scroll-mt-24 px-4 py-20 sm:px-6">
       <div className="mx-auto max-w-6xl">
         <p className="stamp">Source</p>
-        <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
-          <h2 className="display text-4xl text-ink sm:text-5xl">The instruments, open.</h2>
-          <a href="/spefi-native.zip" download className="inline-flex min-h-11 items-center rounded-full bg-ink px-5 text-sm font-semibold text-void">
-            Download zip
-          </a>
-        </div>
+        <h2 className="display mt-3 text-4xl text-ink sm:text-5xl">The instruments, open.</h2>
+        <p className="mt-4 max-w-xl text-sm leading-relaxed text-steel sm:text-base">
+          Short notes for each file. The long version, every step of the cable, is on the GitHub page.
+        </p>
         <div className="mt-6 flex flex-wrap gap-2">
           {GROUPS.map((item) => (
             <button
@@ -81,8 +113,9 @@ export function SourceStudio() {
             </button>
           ))}
         </div>
+        <p className="mt-4 max-w-2xl text-sm leading-relaxed text-steel">{spec.blurb}</p>
         <div className="mt-4 grid gap-3 lg:grid-cols-[16rem_1fr]">
-          <ul className="max-h-80 overflow-auto rounded-card border bg-panel lg:max-h-[32rem]" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+          <ul className="max-h-80 overflow-auto rounded-card border bg-panel lg:max-h-[28rem]" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
             {files.map((file) => (
               <li key={file.path}>
                 <button
@@ -95,143 +128,14 @@ export function SourceStudio() {
               </li>
             ))}
           </ul>
-          <div className="min-w-0 overflow-hidden rounded-card border bg-panel" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
-            <div className="flex items-center justify-between gap-3 border-b px-3 py-2" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
-              <h3 className="truncate font-mono text-xs text-ink">{active?.path}</h3>
-              <button type="button" onClick={() => void copy()} className="inline-flex min-h-11 items-center gap-2 rounded-inner bg-ink px-3 text-sm font-semibold text-void">
-                <kbd className="rounded bg-void px-1.5 py-0.5 font-mono text-[10px] text-steel">C</kbd>
-                {copied ? "Copied" : "Copy"}
-              </button>
-            </div>
-            <pre
-              className="max-h-[32rem] overflow-auto p-4 font-mono text-[11px] leading-relaxed text-steel"
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-          </div>
-        </div>
-
-        <div id="build" className="scroll-mt-24 mt-16">
-          <p className="stamp">Build guide</p>
-          <h2 className="display mt-3 text-4xl text-ink">Two signatures. One cable.</h2>
-          <div className="mt-5 inline-flex rounded-full border p-1" style={{ borderColor: "rgba(240,244,250,0.14)" }}>
-            <TrackButton active={track === "adhoc"} onClick={() => setTrack("adhoc")}>Free ad-hoc</TrackButton>
-            <TrackButton active={track === "paid"} onClick={() => setTrack("paid")}>Paid team</TrackButton>
-          </div>
-          {track === "adhoc" ? <Adhoc /> : <Paid />}
-          <div className="mt-6 flex flex-col gap-2">
-            <Gotcha
-              id="accessories"
-              title="Allow accessories to connect"
-              open={openGotcha === "accessories"}
-              onToggle={() => setOpenGotcha((value) => (value === "accessories" ? null : "accessories"))}
-              body="On Apple Silicon, macOS can block a newly attached phone until you allow accessories. Unlock the Mac and accept that prompt before expecting the AOA re-enumeration."
-            />
-            <Gotcha
-              id="aft"
-              title="Android File Transfer and ptpcamera"
-              open={openGotcha === "aft"}
-              onToggle={() => setOpenGotcha((value) => (value === "aft" ? null : "aft"))}
-              body="Google’s Android File Transfer, or the ptpcamera agent, seizes the phone. USBDeviceOpen then fails. Quit that app and unplug once. The unsandboxed helper needs no USB entitlement."
-            />
-            <Gotcha
-              id="notify"
-              title="Android notification permission"
-              open={openGotcha === "notify"}
-              onToggle={() => setOpenGotcha((value) => (value === "notify" ? null : "notify"))}
-              body="The specialUse foreground service must keep its notification. On Android 13+ accept notifications. On Xiaomi, Oppo, Vivo, and Samsung also set unrestricted battery and autostart. The wake lock stays until you tap Stop, even if the cable leaves."
-            />
+          <div className="rounded-card border bg-panel p-5 sm:p-6" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+            <h3 className="font-mono text-xs text-ink">{active ? active.path.split("/").slice(-2).join("/") : ""}</h3>
+            <p className="mt-4 max-w-xl text-base leading-relaxed text-steel">
+              {active ? NOTES[active.path] ?? "One piece of the two apps." : ""}
+            </p>
           </div>
         </div>
       </div>
     </section>
-  );
-}
-
-function TrackButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
-  return (
-    <button type="button" onClick={onClick} className={`relative min-h-11 rounded-full px-4 text-sm ${active ? "text-void" : "text-steel"}`}>
-      {active && <motion.span layoutId="build-track" className="absolute inset-0 rounded-full bg-ink" transition={spring} />}
-      <span className="relative">{children}</span>
-    </button>
-  );
-}
-
-function Adhoc() {
-  return (
-    <ol className="mt-6 flex list-decimal flex-col gap-4 pl-5 text-sm leading-relaxed text-steel">
-      <li>Open the android folder in Android Studio, install SDK 35, and run the app. Leave Developer Options off.</li>
-      <li>Tap Start Tether. The first plug shows the USB accessory prompt. Accept it. Keep the notification visible.</li>
-      <li>
-        On the Mac, from the macos folder:
-        <Block text={"chmod +x build.sh\n./build.sh"} />
-        build.sh compiles aoa.c, links IOKit into spefi-tun, and writes AppIcon.icns.
-      </li>
-      <li>Right-click Spefi.app and choose Open the first time. The icon lives in the menu bar, not the Dock.</li>
-      <li>Press Connect USB Tether. The password is only for utun. Wi-Fi can stay off.</li>
-    </ol>
-  );
-}
-
-function Paid() {
-  return (
-    <ol className="mt-6 flex list-decimal flex-col gap-4 pl-5 text-sm leading-relaxed text-steel">
-      <li>A free Apple ID cannot grant packet-tunnel-provider. Do not ad-hoc sign that entitlement.</li>
-      <li>Add an app extension whose principal class is PacketTunnelProvider, using PacketTunnel.Info.plist and PacketTunnel.entitlements.</li>
-      <li>Embed the appex with a development profile that includes Network Extensions. The extension still uses the adb socket, because it is sandboxed and is not the default build.</li>
-      <li>The menu bar app plus the root helper remains the path that works tonight.</li>
-    </ol>
-  );
-}
-
-function Block({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="mt-2 flex items-start justify-between gap-3 rounded-inner bg-void px-3 py-2 font-mono text-xs text-ink">
-      <pre>{text}</pre>
-      <button
-        type="button"
-        className="shrink-0 text-sapphire"
-        onClick={() => {
-          void navigator.clipboard.writeText(text).then(() => {
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1000);
-          });
-        }}
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
-    </div>
-  );
-}
-
-function Gotcha({
-  id,
-  title,
-  body,
-  open,
-  onToggle,
-}: {
-  id: string;
-  title: string;
-  body: string;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <div className="overflow-hidden rounded-card border bg-panel" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
-      <button type="button" aria-expanded={open} aria-controls={id} onClick={onToggle} className="flex min-h-11 w-full items-center justify-between px-4 text-left text-sm text-ink">
-        {title}
-        <span className="font-mono text-xs text-dim">{open ? "−" : "+"}</span>
-      </button>
-      <motion.div
-        id={id}
-        initial={false}
-        animate={{ height: open ? "auto" : 0, opacity: open ? 1 : 0 }}
-        transition={spring}
-        className="overflow-hidden"
-      >
-        <p className="px-4 pb-4 text-sm leading-relaxed text-steel">{body}</p>
-      </motion.div>
-    </div>
   );
 }

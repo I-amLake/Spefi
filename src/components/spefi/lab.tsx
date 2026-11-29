@@ -218,7 +218,6 @@ export function Lab() {
             )}
             {tab === "routes" && <Routes aoa={aoa} dev={dev} wifi={wifi} awake={awake} />}
           </div>
-          <Barcode />
         </div>
       </div>
     </section>
@@ -269,11 +268,9 @@ function Switch({
 function Identity() {
   const rows = [
     ["Manufacturer", "Spefi"],
-    ["Model", "Tether"],
     ["Description", "USB tether"],
-    ["Version", "1"],
-    ["URI", "https://spefi.dev"],
-    ["Serial", "spefi-1"],
+    ["Version", "1.5"],
+    ["URL", "https://spefi.dev"],
   ];
   return (
     <table className="w-full text-sm">
@@ -303,25 +300,6 @@ function Routes({ aoa, dev, wifi, awake }: { aoa: boolean; dev: boolean; wifi: b
       <p>DNS            1.1.1.1 / 8.8.8.8</p>
       {wifi && <p className="mt-3 text-dim">Wi-Fi is up. Spefi still does not attach a proxy to that service.</p>}
       {!awake && <p className="text-dim">Screen is locked. The partial wake lock keeps the phone relay alive.</p>}
-    </div>
-  );
-}
-
-function Barcode() {
-  const bars = [2, 1, 3, 1, 1, 4, 1, 2, 1, 3, 2, 1, 4, 1, 2, 1, 1, 3, 1, 2];
-  return (
-    <div className="mt-6 flex h-8 items-end gap-px" aria-hidden="true">
-      {bars.map((bar, index) => (
-        <span
-          key={`${bar}-${index}`}
-          className="block"
-          style={{
-            width: bar,
-            height: index % 4 === 0 ? 28 : 18,
-            background: index % 5 === 0 ? "#F59E0B" : "rgba(244,246,250,0.55)",
-          }}
-        />
-      ))}
     </div>
   );
 }

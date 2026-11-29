@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { ensureSmooth, prefersReducedMotion } from "./smooth";
 
 const STAGES = [
   { kicker: "01", label: "PLUG IN", mbps: 0, density: 0 },
@@ -7,6 +7,72 @@ const STAGES = [
   { kicker: "03", label: "18D1:2D00", mbps: 96, density: 0.5 },
   { kicker: "04", label: "UTUN LIVE", mbps: 312, density: 1 },
 ] as const;
+
+const MBPS_STOPS = STAGES.map((item) => item.mbps);
+const DENSITY_STOPS = STAGES.map((item) => item.density);
+
+type Pose = {
+  glow: number | null;
+  lineStart: number;
+  lineEnd: number;
+  showLine: boolean;
+  mbps: number;
+  density: number;
+  plugged: boolean;
+};
+
+function lerpStops(progress: number, stops: number[]) {
+  const p = Math.min(1, Math.max(0, progress));
+  const last = stops.length - 1;
+  const x = p * last;
+  const index = Math.min(last - 1, Math.floor(x));
+  const t = x - index;
+  return stops[index] + (stops[index + 1] - stops[index]) * t;
+}
+
+/** Scroll 0 sits inside circle 01. Scroll 1 is swallowed by circle 04. */
+function poseAt(progress: number): Pose {
+  const p = Math.min(1, Math.max(0, progress));
+  const mbps = lerpStops(p, MBPS_STOPS);
+  const density = lerpStops(p, DENSITY_STOPS);
+  const plugged = p > 0.02;
+  if (p >= 0.999) {
+    return { glow: 3, lineStart: 1, lineEnd: 1, showLine: false, mbps: 312, density: 1, plugged: true };
+  }
+  const gaps = 3;
+  const local = p * gaps;
+  const index = Math.min(gaps - 1, Math.floor(local));
+  const u = local - index;
+  const left = index / gaps;
+  const right = (index + 1) / gaps;
+  const hold = 0.18;
+  const emergeEnd = 0.58;
+  if (u < hold) {
+    return { glow: index, lineStart: left, lineEnd: left, showLine: false, mbps, density, plugged };
+  }
+  if (u < emergeEnd) {
+    const t = (u - hold) / (emergeEnd - hold);
+    return {
+      glow: null,
+      lineStart: left,
+      lineEnd: left + (right - left) * t,
+      showLine: t > 0.04,
+      mbps,
+      density,
+      plugged,
+    };
+  }
+  const t = (u - emergeEnd) / (1 - emergeEnd);
+  return {
+    glow: index + 1,
+    lineStart: left + (right - left) * t,
+    lineEnd: right,
+    showLine: t < 0.96,
+    mbps,
+    density,
+    plugged,
+  };
+}
 
 function UsbMark() {
   return (
@@ -19,13 +85,20 @@ function UsbMark() {
 }
 
 export function HeroStage() {
-  const [stage, setStage] = useState(3);
-  const [plugged, setPlugged] = useState(true);
+  const [progress, setProgress] = useState(0);
+  const [plugged, setPlugged] = useState(false);
+  const [scrub, setScrub] = useState(true);
   const busRef = useRef<HTMLCanvasElement>(null);
   const sparkRef = useRef<HTMLCanvasElement>(null);
-  const stateRef = useRef({ stage: 3, plugged: true });
-  stateRef.current = { stage, plugged };
-  const target = plugged ? STAGES[stage].mbps : 0;
+  const trackRef = useRef<HTMLDivElement>(null);
+  const stateRef = useRef({ plugged: false, mbps: 0, density: 0 });
+  const pose = poseAt(progress);
+  const target = plugged ? pose.mbps : 0;
+  stateRef.current = {
+    plugged,
+    mbps: target,
+    density: plugged ? pose.density : 0,
+  };
   const shown = useLerp(target);
 
   useEffect(() => {
@@ -36,7 +109,7 @@ export function HeroStage() {
     const canvas: HTMLCanvasElement = node;
     const ctx: CanvasRenderingContext2D = context;
     let raf = 0;
-    let plug = 1;
+    let plug = 0;
     let vel = 0;
     let dragging = false;
     const packets = Array.from({ length: 28 }, (_, i) => ({
@@ -132,7 +205,7 @@ export function HeroStage() {
       round(ctx, head - 10, y - 12, 22, 24, 8);
       ctx.fill();
 
-      const density = stateRef.current.plugged ? STAGES[stateRef.current.stage].density : 0;
+      const density = stateRef.current.density;
       const count = Math.round(4 + density * 24);
       if (plug > 0.9) {
         for (let i = 0; i < count; i += 1) {
@@ -187,7 +260,7 @@ export function HeroStage() {
       if (acc > 180) {
         acc = 0;
         samples.shift();
-        const live = stateRef.current.plugged ? STAGES[stateRef.current.stage].mbps : 0;
+        const live = stateRef.current.mbps;
         const wobble = live === 0 ? 0 : Math.sin(now / 280) * 6;
         samples.push(Math.max(0, live + wobble));
       }
@@ -214,8 +287,51 @@ export function HeroStage() {
     return () => cancelAnimationFrame(raf);
   }, [target]);
 
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    if (prefersReducedMotion()) {
+      setScrub(false);
+      setProgress(1);
+      setPlugged(true);
+      return;
+    }
+    let trigger: { kill: () => void; progress: number } | null = null;
+    let dead = false;
+    const sync = (value: number) => {
+      const next = poseAt(value);
+      stateRef.current.mbps = next.mbps;
+      stateRef.current.density = next.density;
+      stateRef.current.plugged = next.plugged;
+      setProgress((prev) => (Math.abs(prev - value) < 0.0015 ? prev : value));
+      setPlugged((prev) => (prev === next.plugged ? prev : next.plugged));
+    };
+    void (async () => {
+      await ensureSmooth();
+      if (dead) return;
+      const gsapMod = await import("gsap");
+      const st = await import("gsap/ScrollTrigger");
+      const ScrollTrigger = st.ScrollTrigger;
+      gsapMod.default.registerPlugin(ScrollTrigger);
+      trigger = ScrollTrigger.create({
+        trigger: track,
+        start: "top 88px",
+        end: "bottom bottom",
+        scrub: 1,
+        invalidateOnRefresh: true,
+        onUpdate: (self) => sync(self.progress),
+      });
+      ScrollTrigger.refresh();
+      sync(trigger.progress);
+    })();
+    return () => {
+      dead = true;
+      trigger?.kill();
+    };
+  }, []);
+
   return (
-    <section className="relative overflow-hidden px-4 pb-8 pt-24 sm:px-6 sm:pt-28">
+    <section className="relative px-4 pb-8 pt-24 sm:px-6 sm:pt-28">
       <Mosaic />
       <div className="relative mx-auto max-w-6xl">
         <p className="stamp">Zero Wi-Fi</p>
@@ -229,71 +345,71 @@ export function HeroStage() {
           Direct AOA 2.0 USB-C tethering from Android to MacBook. Zero Wi-Fi needed, zero ADB, zero sleep drops.
         </p>
 
-        <div className="mt-10 grid items-end gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
-          <div className="relative" role="tablist" aria-label="Connection stages">
-            <div className="absolute left-3 right-3 top-3 h-px" style={{ background: "rgba(240,244,250,0.14)" }} />
-            <div className="grid grid-cols-4 gap-2">
-              {STAGES.map((item, index) => {
-                const active = index === stage;
-                return (
-                  <button
-                    key={item.label}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => {
-                      setStage(index);
-                      setPlugged(true);
+        <div ref={trackRef} className={scrub ? "relative mt-14 h-[460vh]" : "relative mt-14"}>
+          <div className={scrub ? "sticky top-20" : ""}>
+            <div className="grid items-end gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
+              <div className="relative" role="tablist" aria-label="Connection stages">
+                <div
+                  className="pointer-events-none absolute top-[13px] h-px"
+                  style={{ left: 5, width: "calc(75% + 6px)" }}
+                  aria-hidden="true"
+                >
+                  <div className="absolute inset-0" style={{ background: "rgba(240,244,250,0.2)" }} />
+                  <div
+                    className="absolute -top-px h-0.5 bg-copper"
+                    style={{
+                      left: `${pose.lineStart * 100}%`,
+                      width: pose.showLine ? `${Math.max(0, pose.lineEnd - pose.lineStart) * 100}%` : "0%",
                     }}
-                    className="relative min-h-11 pt-6 text-left"
-                  >
-                    <span
-                      className="absolute left-0 top-[9px] size-2.5 rounded-full border"
-                      style={{
-                        borderColor: active ? "#F59E0B" : "rgba(240,244,250,0.28)",
-                        background: active ? "#F59E0B" : "#06080D",
-                      }}
-                    />
-                    {active && (
-                      <motion.span
-                        layoutId="stage-tick"
-                        className="absolute left-0 top-8 h-px w-10 bg-copper"
-                        transition={{ type: "spring", stiffness: 360, damping: 30, mass: 0.8 }}
-                      />
-                    )}
-                    <span className="stamp block">{item.kicker}</span>
-                    <span className={`mt-1 block font-mono text-[11px] sm:text-xs ${active ? "text-ink" : "text-dim"}`}>
-                      {item.label}
+                  />
+                </div>
+                <div className="relative z-10 grid grid-cols-4 gap-2">
+                  {STAGES.map((item, index) => {
+                    const active = pose.glow === index;
+                    return (
+                      <div key={item.label} role="tab" aria-selected={active} className="relative pt-16 text-left">
+                        <span
+                          className="absolute left-0 top-2 z-10 size-2.5 rounded-full border transition-colors duration-500"
+                          style={{
+                            borderColor: active ? "#F59E0B" : "rgba(240,244,250,0.28)",
+                            background: active ? "#F59E0B" : "#06080D",
+                          }}
+                        />
+                        <span className="stamp block">{item.kicker}</span>
+                        <span className={`mt-1 block font-mono text-[11px] transition-colors duration-500 sm:text-xs ${active ? "text-ink" : "text-dim"}`}>
+                          {item.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <aside className="glass hairline w-full rounded-card p-4">
+                <p className="stamp">Throughput</p>
+                <p className="display tabular mt-2 text-5xl text-ink">
+                  {Math.round(shown)}
+                  <span className="ml-2 font-mono text-sm font-normal tracking-normal text-steel">Mbps</span>
+                </p>
+                <div className="mt-3 h-11">
+                  <canvas ref={sparkRef} className="spark-canvas h-11 w-full" />
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {["WI-FI: OFF", "ADB: OFF", "BUFFER: 32 KB"].map((chip) => (
+                    <span key={chip} className="rounded-full border px-2 py-1 font-mono text-[10px] text-steel" style={{ borderColor: "rgba(240,244,250,0.14)" }}>
+                      {chip}
                     </span>
-                  </button>
-                );
-              })}
+                  ))}
+                </div>
+              </aside>
             </div>
+
+            <div className="relative mt-6 h-36 sm:h-40">
+              <canvas ref={busRef} className="bus-canvas h-full w-full touch-none" aria-label="Drag the USB-C plug to unplug the simulated cable" />
+            </div>
+            <p className="mt-3 max-w-sm text-xs text-dim">Scroll lights the next stage. Drag the plug and the routes drop.</p>
           </div>
-
-          <aside className="glass hairline w-full rounded-card p-4">
-            <p className="stamp">Throughput</p>
-            <p className="display tabular mt-2 text-5xl text-ink">
-              {Math.round(shown)}
-              <span className="ml-2 font-mono text-sm font-normal tracking-normal text-steel">Mbps</span>
-            </p>
-            <div className="mt-3 h-11">
-              <canvas ref={sparkRef} className="spark-canvas h-11 w-full" />
-            </div>
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {["WI-FI: OFF", "ADB: OFF", "BUFFER: 32 KB"].map((chip) => (
-                <span key={chip} className="rounded-full border px-2 py-1 font-mono text-[10px] text-steel" style={{ borderColor: "rgba(240,244,250,0.14)" }}>
-                  {chip}
-                </span>
-              ))}
-            </div>
-          </aside>
         </div>
-
-        <div className="relative mt-6 h-36 sm:h-40">
-          <canvas ref={busRef} className="bus-canvas h-full w-full touch-none" aria-label="Drag the USB-C plug to unplug the simulated cable" />
-        </div>
-        <p className="mt-3 max-w-sm text-xs text-dim">Drag the plug head. Routes drop the moment the cable leaves the port.</p>
       </div>
     </section>
   );
