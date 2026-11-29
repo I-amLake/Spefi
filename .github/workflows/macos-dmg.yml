@@ -1,0 +1,36 @@
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "native/macos/**"
+      - ".github/workflows/macos-dmg.yml"
+
+jobs:
+  dmg:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Spefi.dmg
+        working-directory: native/macos
+        run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spefi-dmg
+          path: public/downloads/Spefi.dmg
+          if-no-files-found: error
+      - name: Commit the rebuilt DMG
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/downloads/Spefi.dmg
+          if git diff --cached --quiet; then
+            echo "DMG unchanged"
+            exit 0
+          fi
+          git commit -m "Rebuild the Mac app with the orange and blue icon."
+          git push
