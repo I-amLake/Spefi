@@ -36,7 +36,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="Tap start, then connect from the Mac menu bar."
+        android:text="Tap start, plug in the cable, and accept the USB accessory prompt."
         android:textColor="#93A396"
         android:textSize="14sp" />
 
@@ -50,6 +50,18 @@
         android:textAllCaps="false"
         android:textColor="#142000"
         android:textSize="18sp" />
+
+    <CheckBox
+        android:id="@+id/adb_fallback"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:buttonTint="#D6FF4A"
+        android:checked="false"
+        android:minHeight="48dp"
+        android:text="@string/adb_fallback"
+        android:textColor="#93A396"
+        android:textSize="14sp" />
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/battery"

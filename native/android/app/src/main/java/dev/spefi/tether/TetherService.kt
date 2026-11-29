@@ -5,14 +5,23 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.hardware.usb.UsbAccessory
+import android.hardware.usb.UsbManager
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.util.Log
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 class TetherService : Service() {
     data class Snapshot(
@@ -34,8 +43,26 @@ class TetherService : Service() {
     private var relay: RelayServer? = null
     private var cellular: CellularBinder? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var accessoryPfd: ParcelFileDescriptor? = null
+    private var accessoryThread: Thread? = null
+    private var detachRegistered = false
     private val gate = Any()
+    private val usbGate = Any()
     private val main = Handler(Looper.getMainLooper())
+
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != UsbManager.ACTION_USB_ACCESSORY_DETACHED) return
+            closeAccessory()
+            publish {
+                it.copy(
+                    macConnected = false,
+                    flows = 0,
+                    detail = "Cable unplugged. Plug it back in. The relay stays awake.",
+                )
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder = LocalBinder()
 
@@ -45,7 +72,10 @@ class TetherService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        ensureStarted()
+        ensureCore()
+        if (intent?.getBooleanExtra(EXTRA_ADB, false) == true) startAdbRelay()
+        val accessory = accessoryExtra(intent)
+        if (accessory != null) openAccessory(accessory) else claimAttached()
         return START_STICKY
     }
 
@@ -54,7 +84,7 @@ class TetherService : Service() {
         super.onDestroy()
     }
 
-    private fun ensureStarted() {
+    private fun ensureCore() {
         if (started) return
         started = true
         promoteToForeground("Starting cellular relay")
@@ -63,11 +93,37 @@ class TetherService : Service() {
             setReferenceCounted(false)
             acquire()
         }
+        val filter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(detachReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(detachReceiver, filter)
+        }
+        detachRegistered = true
         val binder = CellularBinder(this) { up ->
             publish { it.copy(cellular = up) }
         }
         cellular = binder
         binder.start()
+        Log.i(
+            TAG,
+            "AOA ${AoaIdentity.MANUFACTURER} ${AoaIdentity.MODEL} ${AoaIdentity.DESCRIPTION} ${AoaIdentity.VERSION} ${AoaIdentity.URI} ${AoaIdentity.SERIAL}",
+        )
+        publish { _ ->
+            Snapshot(
+                running = true,
+                macConnected = false,
+                cellular = binder.network != null,
+                flows = 0,
+                detail = "Waiting for the USB accessory",
+            )
+        }
+    }
+
+    private fun startAdbRelay() {
+        if (relay != null) return
+        val binder = cellular ?: return
         val server = RelayServer(
             cellular = binder,
             onMac = { connected ->
@@ -82,24 +138,98 @@ class TetherService : Service() {
         )
         relay = server
         server.start()
-        publish { _ ->
-            Snapshot(
-                running = true,
-                macConnected = false,
-                cellular = binder.network != null,
-                flows = 0,
-                detail = "Listening on 127.0.0.1:${Protocol.PORT}",
-            )
+        publish { it.copy(detail = "ADB fallback listening on 127.0.0.1:${Protocol.PORT}") }
+    }
+
+    private fun claimAttached() {
+        val usb = getSystemService(UsbManager::class.java) ?: return
+        val list = usb.accessoryList ?: return
+        for (accessory in list) {
+            if (usb.hasPermission(accessory)) openAccessory(accessory)
+        }
+    }
+
+    private fun openAccessory(accessory: UsbAccessory) {
+        val binder = cellular ?: return
+        synchronized(usbGate) {
+            if (accessoryThread?.isAlive == true) return
+            val usb = getSystemService(UsbManager::class.java)
+            if (!usb.hasPermission(accessory)) {
+                publish { it.copy(detail = "Accept the USB accessory prompt, then tap start again.") }
+                return
+            }
+            val pfd = usb.openAccessory(accessory)
+            if (pfd == null) {
+                publish { it.copy(detail = "Could not open the USB accessory.") }
+                return
+            }
+            accessoryPfd = pfd
+            val thread = Thread({
+                val session = RelayServer(
+                    cellular = binder,
+                    onMac = { connected ->
+                        publish {
+                            it.copy(
+                                macConnected = connected,
+                                flows = if (connected) it.flows else 0,
+                            )
+                        }
+                    },
+                    onFlows = { n -> publish { it.copy(flows = n) } },
+                )
+                try {
+                    val input = FileInputStream(pfd.fileDescriptor)
+                    val output = FileOutputStream(pfd.fileDescriptor)
+                    val reader = AccessoryReader(input)
+                    publish { it.copy(detail = "USB accessory open") }
+                    session.serveConnection({ reader.readFrame() }, output)
+                } catch (e: Exception) {
+                    Log.i(TAG, "accessory ended: ${e.message}")
+                } finally {
+                    closeAccessory()
+                    publish {
+                        it.copy(
+                            macConnected = false,
+                            flows = 0,
+                            detail = "Cable unplugged. Plug it back in. The relay stays awake.",
+                        )
+                    }
+                }
+            }, "spefi-aoa")
+            accessoryThread = thread
+            thread.start()
+        }
+    }
+
+    private fun closeAccessory() {
+        val pfd: ParcelFileDescriptor?
+        synchronized(usbGate) {
+            pfd = accessoryPfd
+            accessoryPfd = null
+        }
+        try {
+            pfd?.close()
+        } catch (_: Exception) {
         }
     }
 
     private fun shutdown() {
-        if (!started && relay == null) return
+        if (!started && relay == null && accessoryThread == null) return
         started = false
+        closeAccessory()
+        accessoryThread?.join(1500)
+        accessoryThread = null
         relay?.stop()
         relay = null
         cellular?.stop()
         cellular = null
+        if (detachRegistered) {
+            try {
+                unregisterReceiver(detachReceiver)
+            } catch (_: Exception) {
+            }
+            detachRegistered = false
+        }
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         snapshot = Snapshot()
@@ -168,7 +298,19 @@ class TetherService : Service() {
 
     companion object {
         const val ACTION_STOP = "dev.spefi.tether.STOP"
+        const val EXTRA_ADB = "dev.spefi.tether.ADB"
         private const val CHANNEL = "spefi"
         private const val NOTIF_ID = 7
+        private const val TAG = "Spefi"
+
+        fun accessoryExtra(intent: Intent?): UsbAccessory? {
+            if (intent == null) return null
+            return if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
+            }
+        }
     }
 }

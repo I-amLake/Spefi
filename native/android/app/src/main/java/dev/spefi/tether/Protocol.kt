@@ -7,9 +7,12 @@ import java.io.OutputStream
 import java.net.InetAddress
 
 /**
- * One TCP stream carried by `adb forward tcp:8400 tcp:8400`.
- * Each frame is: u32be bodyLength | u8 type | u32be connId | payload.
- * Body length counts type + id + payload (minimum 5).
+ * Frame format shared by the AOA bulk pipe and the adb debug socket.
+ * u32be bodyLength | u8 type | u32be connId | payload.
+ * Body length counts type + id + payload (minimum 5, maximum 256 KB).
+ *
+ * readFrame() is only for a TCP stream. The accessory InputStream must use
+ * AccessoryReader, which never issues a short read.
  */
 object Protocol {
     const val VERSION: Int = 1

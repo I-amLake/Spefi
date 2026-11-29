@@ -4,8 +4,8 @@ import NetworkExtension
 /// No-sudo path. This file is not built by `build.sh`.
 /// It needs a paid Apple Developer team, the packet-tunnel entitlement, and an
 /// embedded .appex. Ad-hoc signing cannot load a packet tunnel provider.
-/// The data plane is the same NatEngine the root helper uses. Loopback stays
-/// off the tunnel, so adb's forward to 127.0.0.1:8400 is not captured.
+/// This extension still uses the adb TCP fallback. The default menu-bar path
+/// is AOA inside the unsandboxed root helper, which a sandboxed appex cannot host.
 @objc(PacketTunnelProvider)
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var link: FrameLink?

@@ -1,6 +1,7 @@
 #!/bin/bash
-# Builds an ad-hoc signed menu bar app for Apple Silicon. No paid developer
-# account. The Network Extension target is source-only; see the build guide.
+# Ad-hoc menu bar app for Apple Silicon. No paid developer account.
+# spefi-tun links IOKit itself. An unsandboxed ad-hoc binary needs no USB
+# entitlement. The Network Extension target is source-only.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -17,8 +18,14 @@ swiftc -O -sdk "$SDK" -target "$TARGET" -parse-as-library \
   Sources/App/*.swift \
   -o "$APP/Contents/MacOS/Spefi"
 
+clang -O2 -arch arm64 -isysroot "$SDK" -mmacosx-version-min=14.0 \
+  -c Sources/Tun/aoa.c -o "$OUT/aoa.o"
+
 swiftc -O -sdk "$SDK" -target "$TARGET" \
+  -import-objc-header Sources/Tun/aoa.h \
+  -framework IOKit -framework CoreFoundation \
   Sources/Shared/*.swift Sources/Tun/*.swift \
+  "$OUT/aoa.o" \
   -o "$APP/Contents/MacOS/spefi-tun"
 
 cp Info.plist "$APP/Contents/Info.plist"
@@ -27,5 +34,7 @@ codesign --force --sign - "$APP/Contents/MacOS/spefi-tun"
 codesign --force --sign - "$APP"
 
 echo "Built $APP"
+echo "IOKit is linked into spefi-tun. No USB entitlement is required for this ad-hoc, unsandboxed helper."
 echo "Right-click Spefi.app → Open the first time (ad-hoc signature)."
 echo "The cable icon lives in the menu bar, not the Dock."
+echo "Quit Android File Transfer if the phone is already claimed and the accessory handshake fails."

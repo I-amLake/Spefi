@@ -4,10 +4,11 @@ import SwiftUI
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var deviceLine = "Looking for a phone…"
-    @Published var detail = "Start Spefi on the phone first, then connect."
+    @Published var deviceLine = "USB accessory. No Developer Options."
+    @Published var detail = "Start Spefi on the phone, plug in the cable, then connect."
     @Published var busy = false
     @Published var up = false
+    @Published var adbFallback = false
 
     private var adbURL: URL?
     private var forwardTimer: Timer?
@@ -15,13 +16,21 @@ final class AppModel: ObservableObject {
     private var helper: Process?
 
     func refreshDevices() {
+        if !adbFallback {
+            deviceLine = "USB accessory. No Developer Options."
+            return
+        }
         Task { await self.lookForDevice() }
     }
 
     func connect() {
         guard !busy else { return }
         busy = true
-        detail = "Preparing adb and the tunnel helper."
+        if adbFallback {
+            detail = "Preparing adb and the tunnel helper."
+        } else {
+            detail = "Opening the USB accessory. The password is only for utun."
+        }
         Task { await self.startTunnel() }
     }
 
@@ -41,24 +50,30 @@ final class AppModel: ObservableObject {
 
     private func startTunnel() async {
         do {
-            let adb = try await resolveAdb()
-            adbURL = adb
-            _ = run(adb, ["start-server"])
-            let devices = run(adb, ["devices"])
-            let line = parseDevice(devices.1)
-            deviceLine = line ?? "No phone in adb devices"
-            guard line != nil else {
-                busy = false
-                detail = "Enable USB debugging, unlock the phone, and accept the RSA prompt. Then try again."
-                return
+            if adbFallback {
+                let adb = try await resolveAdb()
+                adbURL = adb
+                _ = run(adb, ["start-server"])
+                let devices = run(adb, ["devices"])
+                let line = parseDevice(devices.1)
+                deviceLine = line ?? "No phone in adb devices"
+                guard line != nil else {
+                    busy = false
+                    detail = "ADB fallback needs USB debugging and the RSA prompt. Leave the checkbox off for a normal cable."
+                    return
+                }
+                let forwarded = run(adb, ["forward", "tcp:8400", "tcp:8400"])
+                if forwarded.0 != 0 {
+                    busy = false
+                    detail = "adb forward failed: \(forwarded.1)"
+                    return
+                }
+                try launchHelper(arguments: ["--adb"])
+            } else {
+                adbURL = nil
+                deviceLine = "USB accessory. No Developer Options."
+                try launchHelper(arguments: [])
             }
-            let forwarded = run(adb, ["forward", "tcp:8400", "tcp:8400"])
-            if forwarded.0 != 0 {
-                busy = false
-                detail = "adb forward failed: \(forwarded.1)"
-                return
-            }
-            try launchHelper()
             busy = false
             up = true
             detail = "Helper is up. If macOS asked for a password, that was for the utun interface."
@@ -85,7 +100,7 @@ final class AppModel: ObservableObject {
         statusTimer?.invalidate()
         forwardTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let adb = self.adbURL, self.up else { return }
+                guard let self, self.adbFallback, let adb = self.adbURL, self.up else { return }
                 _ = self.run(adb, ["forward", "tcp:8400", "tcp:8400"])
             }
         }
@@ -112,7 +127,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func launchHelper() throws {
+    private func launchHelper(arguments: [String]) throws {
         guard let exe = Bundle.main.executableURL else {
             throw LinkBox(message: "missing bundle executable")
         }
@@ -120,8 +135,8 @@ final class AppModel: ObservableObject {
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
             throw LinkBox(message: "spefi-tun is not in the app bundle")
         }
-        let shellCmd = "'" + helper.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let script = "do shell script \"\(shellCmd)\" with administrator privileges"
+        let pieces = ([helper.path] + arguments).map(shellQuote).joined(separator: " ")
+        let script = "do shell script \"\(pieces)\" with administrator privileges"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]
@@ -165,6 +180,10 @@ final class AppModel: ObservableObject {
             }
         }
         close(fd)
+    }
+
+    private func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     private func resolveAdb() async throws -> URL {

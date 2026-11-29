@@ -4,5 +4,6 @@
     <string name="start">Start tethering</string>
     <string name="stop">Stop tethering</string>
     <string name="keep_awake">Allow background running</string>
-    <string name="subtitle">Shares this phone’s cellular link with a Mac over USB. Listening on localhost only.</string>
+    <string name="subtitle">Shares this phone’s cellular link with a Mac over a USB cable. Developer Options stay off.</string>
+    <string name="adb_fallback">ADB debug fallback (needs USB debugging)</string>
 </resources>

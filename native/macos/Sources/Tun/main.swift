@@ -1,8 +1,9 @@
 import Darwin
 import Foundation
 
-// Opened as root by the menu bar app. Creates utun, waits until adb forward
-// accepts 127.0.0.1:8400, then installs routes that do not depend on Wi-Fi.
+// Opened as root by the menu bar app. Default link is AOA bulk interface 0.
+// `--adb` keeps the localhost TCP fallback. Routes stay down until HELLO_ACK
+// and come down as soon as the USB read fails.
 
 var stopFlag: Int32 = 0
 signal(SIGPIPE, SIG_IGN)
@@ -15,12 +16,16 @@ if geteuid() != 0 {
 }
 
 var port = SpefiProto.port
+var useAdb = false
 var index = 1
 while index < CommandLine.arguments.count {
     let arg = CommandLine.arguments[index]
     if arg == "--port", index + 1 < CommandLine.arguments.count {
         port = UInt16(CommandLine.arguments[index + 1]) ?? port
         index += 2
+    } else if arg == "--adb" {
+        useAdb = true
+        index += 1
     } else {
         index += 1
     }
@@ -125,22 +130,46 @@ func teardownRoutes() {
 
 while stopFlag == 0 {
     state = "connecting"
-    detail = "waiting for adb forward on 127.0.0.1:\(port)"
+    detail = useAdb
+        ? "waiting for adb forward on 127.0.0.1:\(port)"
+        : "USB accessory handshake (Spefi / Tether / 1)"
     writeStatus()
-    var link: FrameLink?
-    for _ in 0..<40 {
-        if stopFlag != 0 { break }
-        if let connected = try? FrameLink.connect(port: port) {
+    var link: RelayLink?
+    if useAdb {
+        for _ in 0..<40 {
+            if stopFlag != 0 { break }
+            if let connected = try? FrameLink.connect(port: port) {
+                do {
+                    try connected.hello()
+                    link = connected
+                    break
+                } catch {
+                    connected.close()
+                    detail = "\(error)"
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    } else {
+        while stopFlag == 0 && link == nil {
             do {
-                try connected.hello()
-                link = connected
-                break
+                let connected = try AoaLink.connect()
+                do {
+                    try connected.hello()
+                    link = connected
+                } catch {
+                    connected.close()
+                    detail = "\(error)"
+                    writeStatus()
+                    Thread.sleep(forTimeInterval: 0.6)
+                }
             } catch {
-                connected.close()
                 detail = "\(error)"
+                writeStatus()
+                if stopFlag != 0 { break }
+                Thread.sleep(forTimeInterval: 0.8)
             }
         }
-        Thread.sleep(forTimeInterval: 0.5)
     }
     guard let link, stopFlag == 0 else { break }
 
@@ -166,7 +195,9 @@ while stopFlag == 0 {
     }
     engineBox = engine
     state = "up"
-    detail = "routing through \(utun.name), Wi-Fi service not used"
+    detail = useAdb
+        ? "routing through \(utun.name) via adb, Wi-Fi service not used"
+        : "routing through \(utun.name) via AOA, Wi-Fi service not used"
     writeStatus()
     let pump = Thread { engine.pumpPhone() }
     pump.start()

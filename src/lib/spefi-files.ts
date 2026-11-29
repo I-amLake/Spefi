@@ -13,6 +13,9 @@ import layoutXml from "../../native/android/app/src/main/res/layout/activity_mai
 import stringsXml from "../../native/android/app/src/main/res/values/strings.xml?raw";
 import themesXml from "../../native/android/app/src/main/res/values/themes.xml?raw";
 import iconXml from "../../native/android/app/src/main/res/drawable/ic_launcher.xml?raw";
+import accessoryXml from "../../native/android/app/src/main/res/xml/accessory_filter.xml?raw";
+import aoaIdKt from "../../native/android/app/src/main/java/dev/spefi/tether/AoaIdentity.kt?raw";
+import accessoryKt from "../../native/android/app/src/main/java/dev/spefi/tether/AccessoryReader.kt?raw";
 import buildSh from "../../native/macos/build.sh?raw";
 import infoPlist from "../../native/macos/Info.plist?raw";
 import extInfo from "../../native/macos/PacketTunnel.Info.plist?raw";
@@ -24,6 +27,9 @@ import frameSwift from "../../native/macos/Sources/Shared/FrameLink.swift?raw";
 import natSwift from "../../native/macos/Sources/Shared/NatEngine.swift?raw";
 import utunSwift from "../../native/macos/Sources/Tun/Utun.swift?raw";
 import routesSwift from "../../native/macos/Sources/Tun/Routes.swift?raw";
+import aoaH from "../../native/macos/Sources/Tun/aoa.h?raw";
+import aoaC from "../../native/macos/Sources/Tun/aoa.c?raw";
+import aoaSwift from "../../native/macos/Sources/Tun/AoaLink.swift?raw";
 import mainSwift from "../../native/macos/Sources/Tun/main.swift?raw";
 import appSwift from "../../native/macos/Sources/App/SpefiApp.swift?raw";
 import menuSwift from "../../native/macos/Sources/App/MenuContentView.swift?raw";
@@ -52,6 +58,9 @@ export const sourceFiles: SourceFile[] = [
   { path: "android/.../strings.xml", platform: "android", body: stringsXml },
   { path: "android/.../themes.xml", platform: "android", body: themesXml },
   { path: "android/.../ic_launcher.xml", platform: "android", body: iconXml },
+  { path: "android/.../accessory_filter.xml", platform: "android", body: accessoryXml },
+  { path: "android/.../AoaIdentity.kt", platform: "android", body: aoaIdKt },
+  { path: "android/.../AccessoryReader.kt", platform: "android", body: accessoryKt },
   { path: "macos/build.sh", platform: "macos", body: buildSh },
   { path: "macos/Info.plist", platform: "macos", body: infoPlist },
   { path: "macos/PacketTunnel.Info.plist", platform: "macos", body: extInfo },
@@ -63,6 +72,9 @@ export const sourceFiles: SourceFile[] = [
   { path: "macos/Sources/Shared/NatEngine.swift", platform: "macos", body: natSwift },
   { path: "macos/Sources/Tun/Utun.swift", platform: "macos", body: utunSwift },
   { path: "macos/Sources/Tun/Routes.swift", platform: "macos", body: routesSwift },
+  { path: "macos/Sources/Tun/aoa.h", platform: "macos", body: aoaH },
+  { path: "macos/Sources/Tun/aoa.c", platform: "macos", body: aoaC },
+  { path: "macos/Sources/Tun/AoaLink.swift", platform: "macos", body: aoaSwift },
   { path: "macos/Sources/Tun/main.swift", platform: "macos", body: mainSwift },
   { path: "macos/Sources/App/SpefiApp.swift", platform: "macos", body: appSwift },
   { path: "macos/Sources/App/MenuContentView.swift", platform: "macos", body: menuSwift },

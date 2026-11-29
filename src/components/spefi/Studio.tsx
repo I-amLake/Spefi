@@ -23,19 +23,19 @@ const tabs: { id: Tab; label: string }[] = [
 const steps = [
   {
     title: "Phone service",
-    body: "Spefi starts a specialUse foreground service, takes a partial wake lock, pins process sockets to cellular, and listens on 127.0.0.1:8400.",
+    body: "Spefi starts a specialUse foreground service, takes a partial wake lock, and pins process sockets to cellular. The cable opens a USB accessory. The adb port stays off unless the debug checkbox is on.",
   },
   {
-    title: "USB forward",
-    body: "The Mac menu bar app runs adb forward tcp:8400 tcp:8400. That hop is USB bulk, not Wi-Fi and not usbmux.",
+    title: "AOA handshake",
+    body: "The Mac sends control requests 51, 52, and 53, then closes that handle. Strings are Spefi, Tether, USB tether, 1, https://spefi.dev, spefi-1. The phone comes back as 18d1:2d00 or 2d01. Only interface 0 is claimed.",
   },
   {
     title: "Hello",
-    body: "spefi-tun, running as root, connects to its own localhost:8400 and exchanges HELLO before any routes change.",
+    body: "spefi-tun exchanges HELLO on the bulk pipe before any route changes. Both sides read 32 KB USB chunks and parse frames in memory. A 4-byte accessory read would drop the rest of the packet.",
   },
   {
     title: "utun routes",
-    body: "Two IPv4 /1 routes and two IPv6 /1 routes point at utun. Loopback stays on lo0, so the adb socket is not captured. Wi-Fi can be off.",
+    body: "Two IPv4 /1 routes and two IPv6 /1 routes point at utun. Loopback stays on lo0. The accessory pipe is USB, not an IP route, so it cannot capture itself. Wi-Fi can be off.",
   },
   {
     title: "DNS",
@@ -47,7 +47,7 @@ const steps = [
   },
   {
     title: "Teardown",
-    body: "Disconnect, a missed keepalive, or STOP deletes those routes and restores the previous DNS. The wake lock is released when the phone service stops.",
+    body: "USB unplug fails the bulk read, so utun, the /1 routes, and the DNS override come down immediately. The phone notification stays until Stop, so the process is still awake when the cable returns.",
   },
 ];
 
@@ -62,8 +62,8 @@ export function Studio() {
           USB-C tether that does not touch Wi-Fi
         </h1>
         <p className="mt-3 max-w-2xl text-base leading-relaxed text-muted">
-          Android foreground relay and a macOS menu bar app. Packets cross a utun
-          interface and an adb forward. This preview is the architecture and the
+          Android foreground relay and a macOS menu bar app. The cable is Android
+          Open Accessory, not adb. This preview is the architecture and the
           starter source. A browser cannot open USB or a Mac utun.
         </p>
       </header>
@@ -101,22 +101,22 @@ function Stack() {
     <div className="flex flex-col gap-4">
       <div className="grid gap-3 md:grid-cols-3">
         <Card icon={Smartphone} title="Android" lines={[
-          "Kotlin foreground service, type specialUse",
-          "Partial wake lock and cellular bind",
-          "Listens only on 127.0.0.1:8400",
-          "TCP splice and UDP datagrams, not a user-space checksum loop",
+          "USB accessory prompt. Developer Options stay off",
+          "32 KB accessory reads, frames parsed in memory",
+          "specialUse foreground service, partial wake lock, cellular bind",
+          "127.0.0.1:8400 only if the ADB checkbox is on",
         ]} />
         <Card icon={Cable} title="USB" lines={[
-          "adb forward tcp:8400 tcp:8400",
-          "Length-prefixed frames on one TCP stream",
-          "Re-applied every 3 seconds",
-          "Cable debugging only — wireless adb is captured by the new route",
+          "AOA 2.0 bulk, interface 0 only",
+          "Identity Spefi / Tether / 1",
+          "VID 18D1, PID 2D00 or 2D01",
+          "adb forward is a debug flag, not the default",
         ]} />
         <Card icon={Laptop} title="macOS" lines={[
-          "Menu bar app, adb bundled or downloaded",
+          "Menu bar app. Unsandboxed ad-hoc build",
+          "spefi-tun links IOKit. No USB entitlement",
           "Root helper opens utun",
           "Routes 0/1 and 128/1, not networksetup on Wi-Fi",
-          "Packet tunnel extension is source-only until a paid team signs it",
         ]} />
       </div>
 
@@ -136,7 +136,7 @@ function Stack() {
         </h2>
         <ul className="mt-3 flex flex-col gap-2 text-sm leading-relaxed text-muted">
           <li>usbmux is the iOS lockdownd transport. Android does not speak it.</li>
-          <li>AOA re-enumerates the phone as a USB accessory and is not faster than adb bulk on USB-C.</li>
+          <li>ADB needs Developer Options. AOA is the normal path because Android prompts to open Spefi when the cable is plugged in.</li>
           <li>A SOCKS proxy still needs something to capture packets when no network service is up. That something is utun or a Network Extension.</li>
         </ul>
       </section>
@@ -145,7 +145,7 @@ function Stack() {
         <h2 className="text-lg font-semibold text-warn">300 Mbps, with the real ceiling named</h2>
         <p className="mt-2 leading-relaxed text-muted">
           The 5G path is a normal phone socket, so it is not limited by a 64 KB TCP window: the Mac advertises window scale 7.
-          USB-C is enough for 300 Mbps. The risky hop is adb plus a single shared TCP tunnel. Ping is not implemented — Android blocks raw ICMP.
+          USB-C bulk is enough for 300 Mbps. The ceiling is one shared frame stream, which can head-of-line block. Ping is not implemented — Android blocks raw ICMP.
           QUIC is UDP and is relayed.
         </p>
       </section>
@@ -318,17 +318,19 @@ function BuildGuide() {
         title="Android"
         lines={[
           "Open the android folder in Android Studio and let it install SDK 35. Accept the Gradle wrapper if it offers to create one.",
-          "Run the app on the phone. Turn on USB debugging and accept the RSA prompt.",
-          "Tap Start tethering and leave the notification visible. Tap Allow background running. On Xiaomi, Oppo, Vivo, and Samsung also set Unrestricted battery and autostart.",
+          "Run the app on the phone. Leave Developer Options off.",
+          "Tap Start tethering and leave the notification visible. Plug in the cable and accept the USB accessory prompt. The filter matches Spefi / Tether / 1.",
+          "Tap Allow background running. On Xiaomi, Oppo, Vivo, and Samsung also set Unrestricted battery and autostart. The ADB checkbox stays off unless you are debugging.",
         ]}
       />
       <Guide
         title="Mac tonight, no paid developer account"
         lines={[
-          "On the Mac, from the macos folder, run chmod +x build.sh and then ./build.sh. That produces build/Spefi.app for arm64, macOS 14 or later.",
+          "On the Mac, from the macos folder, run chmod +x build.sh and then ./build.sh. clang compiles aoa.c. swiftc links spefi-tun with -import-objc-header Sources/Tun/aoa.h and the IOKit and CoreFoundation frameworks.",
           "Right-click Spefi.app and choose Open the first time so Gatekeeper accepts the ad-hoc signature. The icon is a cable in the menu bar, not a Dock icon.",
-          "Start the phone service, plug in the cable, then press Connect. The password dialog is the utun helper, not your GitHub password. adb is downloaded from Google on first use if it is not already installed.",
-          "Disconnect removes the /1 routes and restores the DNS state that was saved before connect.",
+          "No USB entitlement is required. The helper is unsandboxed. Quit Android File Transfer if it already holds the phone.",
+          "Start the phone service, plug in the cable, accept the accessory prompt, then press Connect. The password dialog is the utun helper. adb is not downloaded unless ADB debug fallback is on.",
+          "Unplug or Disconnect removes the /1 routes and restores the DNS state that was saved before connect.",
         ]}
       />
       <Guide
@@ -336,7 +338,7 @@ function BuildGuide() {
         lines={[
           "A free Apple ID cannot grant com.apple.developer.networking.networkextension / packet-tunnel-provider. Do not ad-hoc sign that entitlement.",
           "Add an app extension target whose principal class is PacketTunnelProvider, using PacketTunnel.Info.plist and PacketTunnel.entitlements.",
-          "Embed the appex with a development profile that includes Network Extensions. The extension uses the same NAT and still expects the menu bar app to hold adb forward on port 8400.",
+          "Embed the appex with a development profile that includes Network Extensions. That extension still uses the adb fallback. AOA stays in the unsandboxed root helper.",
         ]}
       />
     </div>

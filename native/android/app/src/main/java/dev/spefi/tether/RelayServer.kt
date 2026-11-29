@@ -2,6 +2,7 @@ package dev.spefi.tether
 
 import android.util.Log
 import java.io.EOFException
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -66,7 +67,10 @@ class RelayServer(
             }
             onMac(true)
             try {
-                serve(client)
+                serve(
+                    { Protocol.readFrame(client.getInputStream()) },
+                    client.getOutputStream(),
+                ) { running.get() }
             } catch (e: Exception) {
                 Log.i(TAG, "mac session ended: ${e.message}")
             } finally {
@@ -80,18 +84,35 @@ class RelayServer(
         }
     }
 
-    private fun serve(client: Socket) {
-        val writer = FrameWriter(client.getOutputStream())
+    /**
+     * One Mac session on an already-open stream. The accessory path uses this
+     * directly. The TCP listener passes `running` so Stop closes that session.
+     */
+    fun serveConnection(nextFrame: () -> Protocol.Frame, output: OutputStream) {
+        onMac(true)
+        try {
+            serve(nextFrame, output) { true }
+        } finally {
+            onMac(false)
+            onFlows(0)
+        }
+    }
+
+    private fun serve(
+        nextFrame: () -> Protocol.Frame,
+        output: OutputStream,
+        active: () -> Boolean,
+    ) {
+        val writer = FrameWriter(output)
         val tcp = ConcurrentHashMap<Int, Socket>()
         val udp = ConcurrentHashMap<Int, UdpLeg>()
-        val input = client.getInputStream()
         val alive = AtomicBoolean(true)
 
         fun flowCount() = tcp.size + udp.size
 
         try {
-            while (alive.get() && running.get()) {
-                val frame = Protocol.readFrame(input)
+            while (alive.get() && active()) {
+                val frame = nextFrame()
                 when (frame.type) {
                     Protocol.HELLO -> writer.send(Protocol.HELLO_ACK, 0, byteArrayOf(0, Protocol.VERSION.toByte()))
                     Protocol.PING -> writer.send(Protocol.PONG, 0)

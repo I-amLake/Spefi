@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #define GOOGLE_VID 0x18D1
 #define APPLE_VID 0x05AC
@@ -19,7 +20,13 @@ struct SpefiAoa {
     IOUSBInterfaceInterface500 **intf;
     UInt8 in_pipe;
     UInt8 out_pipe;
+    pthread_mutex_t mu;
+    int refs;
+    int closed;
 };
+
+/* refs starts at 1 for the owner. In-flight read/write take another ref so
+   close can AbortPipe without freeing the interface under IOKit. */
 
 static void set_err(char *err, int err_len, const char *msg) {
     if (err == NULL || err_len <= 0) return;
@@ -42,6 +49,16 @@ static int vid_pid(io_service_t service, int *vid, int *pid) {
 
 static int is_accessory_pid(int pid) {
     return pid >= 0x2D00 && pid <= 0x2D05;
+}
+
+static int is_hub(io_service_t service) {
+    CFTypeRef v = IORegistryEntryCreateCFProperty(service, CFSTR(kUSBDeviceClass), kCFAllocatorDefault, 0);
+    int cls = -1;
+    if (v && CFGetTypeID(v) == CFNumberGetTypeID()) {
+        CFNumberGetValue((CFNumberRef)v, kCFNumberSInt32Type, &cls);
+    }
+    if (v) CFRelease(v);
+    return cls == kUSBHubClass;
 }
 
 static IOUSBDeviceInterface500 **open_device(io_service_t service, int seize) {
@@ -121,9 +138,12 @@ static int switch_one(io_service_t service) {
     int vid = 0, pid = 0;
     if (!vid_pid(service, &vid, &pid)) return 0;
     if (vid == APPLE_VID || vid == 0) return 0;
+    if (is_hub(service)) return 0;
     if (is_accessory_pid(pid) && vid == GOOGLE_VID) return 0;
-    IOUSBDeviceInterface500 **dev = open_device(service, 1);
-    if (dev == NULL) dev = open_device(service, 0);
+    /* Open first so a keyboard is not seized. Seize only if a driver already
+       holds the phone (Android File Transfer is the usual one). */
+    IOUSBDeviceInterface500 **dev = open_device(service, 0);
+    if (dev == NULL) dev = open_device(service, 1);
     if (dev == NULL) return 0;
     UInt16 version = 0;
     int switched = 0;
@@ -263,43 +283,85 @@ int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
     aoa->intf = intf;
     aoa->in_pipe = in_pipe;
     aoa->out_pipe = out_pipe;
+    pthread_mutex_init(&aoa->mu, NULL);
+    aoa->refs = 1;
+    aoa->closed = 0;
     *out = aoa;
     return 0;
 }
 
-void spefi_aoa_close(SpefiAoa *dev) {
-    if (dev == NULL) return;
+static void release_aoa(SpefiAoa *dev) {
+    pthread_mutex_lock(&dev->mu);
+    dev->refs--;
+    int done = dev->refs == 0;
+    pthread_mutex_unlock(&dev->mu);
+    if (!done) return;
     if (dev->intf != NULL) {
         (*dev->intf)->USBInterfaceClose(dev->intf);
         (*dev->intf)->Release(dev->intf);
+        dev->intf = NULL;
     }
     close_device(dev->dev);
+    dev->dev = NULL;
+    pthread_mutex_destroy(&dev->mu);
     free(dev);
 }
 
+void spefi_aoa_close(SpefiAoa *dev) {
+    if (dev == NULL) return;
+    pthread_mutex_lock(&dev->mu);
+    if (!dev->closed) {
+        dev->closed = 1;
+        if (dev->intf != NULL) {
+            (*dev->intf)->AbortPipe(dev->intf, dev->in_pipe);
+            (*dev->intf)->AbortPipe(dev->intf, dev->out_pipe);
+        }
+    }
+    pthread_mutex_unlock(&dev->mu);
+    release_aoa(dev);
+}
+
 int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms) {
-    if (dev == NULL || dev->intf == NULL || cap <= 0) return -1;
+    if (dev == NULL || cap <= 0) return -1;
+    pthread_mutex_lock(&dev->mu);
+    if (dev->closed || dev->intf == NULL) {
+        pthread_mutex_unlock(&dev->mu);
+        return -1;
+    }
+    IOUSBInterfaceInterface500 **intf = dev->intf;
+    UInt8 pipe = dev->in_pipe;
+    dev->refs++;
+    pthread_mutex_unlock(&dev->mu);
+
     UInt32 size = (UInt32)cap;
-    IOReturn kr = (*dev->intf)->ReadPipeTO(dev->intf, dev->in_pipe, buf, &size, (UInt32)timeout_ms, (UInt32)timeout_ms);
+    IOReturn kr = (*intf)->ReadPipeTO(intf, pipe, buf, &size, (UInt32)timeout_ms, (UInt32)timeout_ms);
+    release_aoa(dev);
     if (kr == kIOReturnSuccess) return (int)size;
     if (kr == kIOReturnTimeout || kr == kIOUSBTransactionTimeout) return 0;
     return -1;
 }
 
 int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
-    if (dev == NULL || dev->intf == NULL || len < 0) return -1;
-    const UInt8 *bytes = (const UInt8 *)buf;
-    int off = 0;
-    while (off < len) {
-        IOReturn kr = (*dev->intf)->WritePipeTO(
-            dev->intf,
-            dev->out_pipe,
-            (void *)(bytes + off),
-            (UInt32)(len - off),
-            (UInt32)timeout_ms,
-            (UInt32)timeout_ms);
-        if (kr != kIOReturnSuccess) return -1;
-        off = len;
+    if (dev == NULL || len < 0) return -1;
+    pthread_mutex_lock(&dev->mu);
+    if (dev->closed || dev->intf == NULL) {
+        pthread_mutex_unlock(&dev->mu);
+        return -1;
     }
+    IOUSBInterfaceInterface500 **intf = dev->intf;
+    UInt8 pipe = dev->out_pipe;
+    dev->refs++;
+    pthread_mutex_unlock(&dev->mu);
+
+    const UInt8 *bytes = (const UInt8 *)buf;
+    IOReturn kr = (*intf)->WritePipeTO(
+        intf,
+        pipe,
+        (void *)bytes,
+        (UInt32)len,
+        (UInt32)timeout_ms,
+        (UInt32)timeout_ms);
+    release_aoa(dev);
+    if (kr != kIOReturnSuccess) return -1;
     return len;
 }

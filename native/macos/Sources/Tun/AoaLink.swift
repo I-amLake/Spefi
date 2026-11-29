@@ -1,9 +1,8 @@
 import Foundation
 
 /// Framed NAT stream over AOA bulk endpoints.
-/// Reads are always 32 KB. Frame headers are parsed from that buffer.
-/// A 4-byte read on the wire would be the Android accessory bug, mirrored here
-/// so a short host read can never split a USB transfer by accident.
+/// Every USB read is 32 KB. Frame headers are parsed from `inbox`.
+/// A short read is the Android accessory bug: the rest of that USB packet is dropped.
 final class AoaLink: RelayLink {
     private var dev: OpaquePointer?
     private var inbox = [UInt8]()
@@ -19,7 +18,8 @@ final class AoaLink: RelayLink {
             spefi_aoa_connect(&raw, buf.baseAddress, Int32(buf.count))
         }
         guard rc == 0, let raw else {
-            throw LinkError.message(String(cString: err))
+            let text = String(cString: err)
+            throw LinkError.message(text.isEmpty ? "AOA connect failed" : text)
         }
         return AoaLink(dev: raw)
     }
@@ -29,61 +29,89 @@ final class AoaLink: RelayLink {
             UInt8(SpefiProto.version >> 8),
             UInt8(SpefiProto.version & 0xFF),
         ])
-        let reply = try recv()
-        if reply.type != SpefiProto.helloAck {
-            throw LinkError.message("phone did not ack hello (type \(reply.type))")
+        let deadline = Date().addingTimeInterval(25)
+        while Date() < deadline {
+            if let reply = try pull(timeoutMs: 500) {
+                if reply.type != SpefiProto.helloAck {
+                    throw LinkError.message("phone did not ack hello (type \(reply.type))")
+                }
+                return
+            }
         }
+        throw LinkError.message("phone did not ack hello. Accept the USB accessory prompt on the phone.")
     }
 
     func close() {
+        writeLock.lock()
         dead = true
-        if let dev {
-            spefi_aoa_close(dev)
-            self.dev = nil
+        let current = dev
+        dev = nil
+        writeLock.unlock()
+        if let current {
+            spefi_aoa_close(current)
         }
     }
 
+    /// True when `recv()` can return without another USB read, or when the
+    /// cable is already dead so `recv()` can throw. Does not consume a frame.
     func waitReadable(ms: Int32) -> Bool {
-        if dead { return false }
-        if (try? takeFrame(from: &inbox)) != nil {
-            return true
-        }
-        // takeFrame returns nil when incomplete and does not consume.
-        // The call above consumes a complete frame if one was sitting there.
-        // Put it back by parsing without consuming first.
-        return false
+        if dead || frameReady() { return true }
+        if !readChunk(timeoutMs: ms) { return false }
+        return dead || frameReady()
     }
 
     func send(type: UInt8, id: UInt32, payload: [UInt8]) throws {
         let frame = encodeFrame(type: type, id: id, payload: payload)
-        try writeLock.lock()
+        writeLock.lock()
         defer { writeLock.unlock() }
         guard let dev, !dead else { throw LinkError.message("USB closed") }
         let n: Int32 = frame.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return -1 }
             return spefi_aoa_write(dev, base, Int32(raw.count), 2000)
         }
-        if n < 0 {
+        if n != Int32(frame.count) {
             dead = true
             throw LinkError.message("USB unplugged")
         }
     }
 
     func recv() throws -> Frame {
-        while true {
-            if let frame = try takeFrame(from: &inbox) { return frame }
-            if dead || dev == nil { throw LinkError.message("USB unplugged") }
-            var chunk = [UInt8](repeating: 0, count: 32 * 1024)
-            let n: Int32 = chunk.withUnsafeMutableBytes { raw in
-                guard let base = raw.baseAddress, let dev else { return -1 }
-                return spefi_aoa_read(dev, base, Int32(raw.count), 1000)
-            }
-            if n < 0 {
-                dead = true
-                throw LinkError.message("USB unplugged")
-            }
-            if n == 0 { continue }
-            inbox.append(contentsOf: chunk[0..<Int(n)])
+        if dead { throw LinkError.message("USB unplugged") }
+        if let frame = try takeFrame(from: &inbox) { return frame }
+        throw LinkError.message("USB unplugged")
+    }
+
+    private func pull(timeoutMs: Int32) throws -> Frame? {
+        if let frame = try takeFrame(from: &inbox) { return frame }
+        if !readChunk(timeoutMs: timeoutMs) { return nil }
+        if dead { throw LinkError.message("USB unplugged") }
+        return try takeFrame(from: &inbox)
+    }
+
+    /// Appends one USB transfer. Returns false only on a timeout with no new bytes.
+    private func readChunk(timeoutMs: Int32) -> Bool {
+        if dead || dev == nil {
+            dead = true
+            return true
         }
+        var chunk = [UInt8](repeating: 0, count: 32 * 1024)
+        let n: Int32 = chunk.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress, let dev else { return -1 }
+            return spefi_aoa_read(dev, base, Int32(raw.count), timeoutMs)
+        }
+        if n < 0 {
+            dead = true
+            return true
+        }
+        if n == 0 { return false }
+        inbox.append(contentsOf: chunk[0..<Int(n)])
+        return true
+    }
+
+    private func frameReady() -> Bool {
+        if inbox.count < 4 { return false }
+        let bodyLen = Int(read32(inbox, 0))
+        if bodyLen < 5 || bodyLen > SpefiProto.maxBody { return true }
+        return inbox.count >= 4 + bodyLen
     }
 }
