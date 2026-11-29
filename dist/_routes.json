@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "include": [
+    "/*"
+  ],
+  "exclude": [
+    "/favicon.svg",
+    "/icon-180.png",
+    "/icon-512.png",
+    "/icon-mark.svg",
+    "/og.jpg",
+    "/spefi-native.zip",
+    "/__grok/icon-180.png",
+    "/assets/conduit-engine-Bh0RygAB.js",
+    "/assets/github-7rBPjCIa.js",
+    "/assets/gsap-CDSk5lG8.js",
+    "/assets/index-DUlY-hhV.js",
+    "/assets/lenis-B9mkTIhM.js",
+    "/assets/mark-olMMdIbO.js",
+    "/assets/routes-CMACUGHM.js",
+    "/assets/ScrollTrigger-muPj4UZS.js",
+    "/assets/styles-DrAZbkR9.css",
+    "/downloads/Spefi.apk",
+    "/downloads/Spefi.dmg",
+    "/__grok/install/styles.css",
+    "/__grok/install/assets/homescreen/glass-puzzle.svg",
+    "/__grok/install/assets/homescreen/glass-share.svg",
+    "/__grok/install/assets/homescreen/logo-grok.svg",
+    "/__grok/install/assets/homescreen/ob-ipad.png",
+    "/__grok/install/assets/homescreen/ob-phone.png",
+    "/__grok/install/assets/homescreen/plus.svg"
+  ]
+}
