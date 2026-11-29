@@ -1,0 +1,305 @@
+#include "aoa.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOCFPlugIn.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/usb/IOUSBLib.h>
+#include <IOKit/usb/USB.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define GOOGLE_VID 0x18D1
+#define APPLE_VID 0x05AC
+
+struct SpefiAoa {
+    IOUSBDeviceInterface500 **dev;
+    IOUSBInterfaceInterface500 **intf;
+    UInt8 in_pipe;
+    UInt8 out_pipe;
+};
+
+static void set_err(char *err, int err_len, const char *msg) {
+    if (err == NULL || err_len <= 0) return;
+    snprintf(err, (size_t)err_len, "%s", msg);
+}
+
+static int vid_pid(io_service_t service, int *vid, int *pid) {
+    CFTypeRef v = IORegistryEntryCreateCFProperty(service, CFSTR(kUSBVendorID), kCFAllocatorDefault, 0);
+    CFTypeRef p = IORegistryEntryCreateCFProperty(service, CFSTR(kUSBProductID), kCFAllocatorDefault, 0);
+    int ok = 0;
+    if (v && p && CFGetTypeID(v) == CFNumberGetTypeID() && CFGetTypeID(p) == CFNumberGetTypeID()) {
+        CFNumberGetValue((CFNumberRef)v, kCFNumberSInt32Type, vid);
+        CFNumberGetValue((CFNumberRef)p, kCFNumberSInt32Type, pid);
+        ok = 1;
+    }
+    if (v) CFRelease(v);
+    if (p) CFRelease(p);
+    return ok;
+}
+
+static int is_accessory_pid(int pid) {
+    return pid >= 0x2D00 && pid <= 0x2D05;
+}
+
+static IOUSBDeviceInterface500 **open_device(io_service_t service, int seize) {
+    IOCFPlugInInterface **plugin = NULL;
+    SInt32 score = 0;
+    IOUSBDeviceInterface500 **dev = NULL;
+    if (IOCreatePlugInInterfaceForService(service, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &plugin, &score) != kIOReturnSuccess || plugin == NULL) {
+        return NULL;
+    }
+    (*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID500), (LPVOID *)&dev);
+    (*plugin)->Release(plugin);
+    if (dev == NULL) return NULL;
+    IOReturn kr = seize ? (*dev)->USBDeviceOpenSeize(dev) : (*dev)->USBDeviceOpen(dev);
+    if (kr != kIOReturnSuccess) {
+        (*dev)->Release(dev);
+        return NULL;
+    }
+    return dev;
+}
+
+static void close_device(IOUSBDeviceInterface500 **dev) {
+    if (dev == NULL) return;
+    (*dev)->USBDeviceClose(dev);
+    (*dev)->Release(dev);
+}
+
+static IOReturn control(IOUSBDeviceInterface500 **dev, UInt8 request_type, UInt8 request, UInt16 index, void *data, UInt16 length) {
+    IOUSBDevRequestTO req;
+    memset(&req, 0, sizeof(req));
+    req.bmRequestType = request_type;
+    req.bRequest = request;
+    req.wValue = 0;
+    req.wIndex = index;
+    req.wLength = length;
+    req.pData = data;
+    req.noDataTimeout = 300;
+    req.completionTimeout = 800;
+    return (*dev)->DeviceRequestTO(dev, &req);
+}
+
+static int get_protocol(IOUSBDeviceInterface500 **dev, UInt16 *version) {
+    UInt16 value = 0;
+    IOReturn kr = control(
+        dev,
+        USBmakebmRequestType(kUSBIn, kUSBVendor, kUSBDevice),
+        51,
+        0,
+        &value,
+        sizeof(value));
+    if (kr != kIOReturnSuccess) return 0;
+    *version = value;
+    return value >= 1;
+}
+
+static int send_identity(IOUSBDeviceInterface500 **dev) {
+    const char *strings[6] = {
+        SPEFI_AOA_MANUFACTURER,
+        SPEFI_AOA_MODEL,
+        SPEFI_AOA_DESCRIPTION,
+        SPEFI_AOA_VERSION,
+        SPEFI_AOA_URI,
+        SPEFI_AOA_SERIAL,
+    };
+    UInt8 out_type = USBmakebmRequestType(kUSBOut, kUSBVendor, kUSBDevice);
+    for (UInt16 i = 0; i < 6; i++) {
+        /* AOA wants the trailing NUL inside wLength. */
+        UInt16 len = (UInt16)(strlen(strings[i]) + 1);
+        if (control(dev, out_type, 52, i, (void *)strings[i], len) != kIOReturnSuccess) return 0;
+    }
+    if (control(dev, out_type, 53, 0, NULL, 0) != kIOReturnSuccess) return 0;
+    return 1;
+}
+
+/* Returns 1 if a phone was switched. The device handle is closed before return
+   so the kernel can drop the old enumeration. */
+static int switch_one(io_service_t service) {
+    int vid = 0, pid = 0;
+    if (!vid_pid(service, &vid, &pid)) return 0;
+    if (vid == APPLE_VID || vid == 0) return 0;
+    if (is_accessory_pid(pid) && vid == GOOGLE_VID) return 0;
+    IOUSBDeviceInterface500 **dev = open_device(service, 1);
+    if (dev == NULL) dev = open_device(service, 0);
+    if (dev == NULL) return 0;
+    UInt16 version = 0;
+    int switched = 0;
+    if (get_protocol(dev, &version) && version >= 1 && send_identity(dev)) switched = 1;
+    close_device(dev);
+    return switched;
+}
+
+static IOUSBInterfaceInterface500 **claim_interface0(IOUSBDeviceInterface500 **dev, UInt8 *in_pipe, UInt8 *out_pipe) {
+    UInt8 config = 0;
+    (*dev)->GetConfiguration(dev, &config);
+    if (config != 1) (*dev)->SetConfiguration(dev, 1);
+
+    IOUSBFindInterfaceRequest find;
+    find.bInterfaceClass = kIOUSBFindInterfaceDontCare;
+    find.bInterfaceSubClass = kIOUSBFindInterfaceDontCare;
+    find.bInterfaceProtocol = kIOUSBFindInterfaceDontCare;
+    find.bAlternateSetting = kIOUSBFindInterfaceDontCare;
+    io_iterator_t iter = 0;
+    if ((*dev)->CreateInterfaceIterator(dev, &find, &iter) != kIOReturnSuccess) return NULL;
+
+    IOUSBInterfaceInterface500 **found = NULL;
+    io_service_t svc;
+    while ((svc = IOIteratorNext(iter))) {
+        IOCFPlugInInterface **plugin = NULL;
+        SInt32 score = 0;
+        IOUSBInterfaceInterface500 **intf = NULL;
+        if (IOCreatePlugInInterfaceForService(svc, kIOUSBInterfaceUserClientTypeID, kIOCFPlugInInterfaceID, &plugin, &score) == kIOReturnSuccess && plugin != NULL) {
+            (*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(kIOUSBInterfaceInterfaceID500), (LPVOID *)&intf);
+            (*plugin)->Release(plugin);
+        }
+        IOObjectRelease(svc);
+        if (intf == NULL) continue;
+        UInt8 number = 0xFF;
+        (*intf)->GetInterfaceNumber(intf, &number);
+        if (number != 0) {
+            (*intf)->Release(intf);
+            continue;
+        }
+        IOReturn kr = (*intf)->USBInterfaceOpen(intf);
+        if (kr != kIOReturnSuccess) kr = (*intf)->USBInterfaceOpenSeize(intf);
+        if (kr != kIOReturnSuccess) {
+            (*intf)->Release(intf);
+            continue;
+        }
+        UInt8 pipes = 0;
+        (*intf)->GetNumEndpoints(intf, &pipes);
+        UInt8 in_ref = 0, out_ref = 0;
+        for (UInt8 pipe = 1; pipe <= pipes; pipe++) {
+            UInt8 direction = 0, ep = 0, transfer = 0, interval = 0;
+            UInt16 packet = 0;
+            if ((*intf)->GetPipeProperties(intf, pipe, &direction, &ep, &transfer, &packet, &interval) != kIOReturnSuccess) continue;
+            if (transfer != kUSBBulk) continue;
+            if (direction == kUSBIn) in_ref = pipe;
+            else if (direction == kUSBOut) out_ref = pipe;
+        }
+        if (in_ref == 0 || out_ref == 0) {
+            (*intf)->USBInterfaceClose(intf);
+            (*intf)->Release(intf);
+            continue;
+        }
+        *in_pipe = in_ref;
+        *out_pipe = out_ref;
+        found = intf;
+        break;
+    }
+    IOObjectRelease(iter);
+    return found;
+}
+
+static IOUSBDeviceInterface500 **find_accessory_device(void) {
+    CFMutableDictionaryRef matching = IOServiceMatching(kIOUSBDeviceClassName);
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) != kIOReturnSuccess) return NULL;
+    io_service_t svc;
+    IOUSBDeviceInterface500 **dev = NULL;
+    while ((svc = IOIteratorNext(iter))) {
+        int vid = 0, pid = 0;
+        if (vid_pid(svc, &vid, &pid) && vid == GOOGLE_VID && is_accessory_pid(pid)) {
+            dev = open_device(svc, 1);
+            if (dev == NULL) dev = open_device(svc, 0);
+        }
+        IOObjectRelease(svc);
+        if (dev != NULL) break;
+    }
+    IOObjectRelease(iter);
+    return dev;
+}
+
+int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
+    *out = NULL;
+    IOUSBDeviceInterface500 **dev = find_accessory_device();
+    if (dev == NULL) {
+        CFMutableDictionaryRef matching = IOServiceMatching(kIOUSBDeviceClassName);
+        io_iterator_t iter = 0;
+        if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) != kIOReturnSuccess) {
+            set_err(err, err_len, "USB scan failed");
+            return 1;
+        }
+        int switched = 0;
+        io_service_t svc;
+        while ((svc = IOIteratorNext(iter))) {
+            if (!switched && switch_one(svc)) switched = 1;
+            IOObjectRelease(svc);
+        }
+        IOObjectRelease(iter);
+        if (!switched) {
+            set_err(err, err_len, "No Android phone answered the AOA handshake. Unlock it and accept the USB accessory prompt.");
+            return 1;
+        }
+        for (int i = 0; i < 40 && dev == NULL; i++) {
+            usleep(200000);
+            dev = find_accessory_device();
+        }
+        if (dev == NULL) {
+            set_err(err, err_len, "Phone switched to accessory mode but did not reappear as 18d1:2d00.");
+            return 1;
+        }
+    }
+
+    UInt8 in_pipe = 0, out_pipe = 0;
+    IOUSBInterfaceInterface500 **intf = claim_interface0(dev, &in_pipe, &out_pipe);
+    if (intf == NULL) {
+        close_device(dev);
+        set_err(err, err_len, "Accessory interface 0 has no bulk in/out pair.");
+        return 1;
+    }
+    SpefiAoa *aoa = calloc(1, sizeof(*aoa));
+    if (aoa == NULL) {
+        (*intf)->USBInterfaceClose(intf);
+        (*intf)->Release(intf);
+        close_device(dev);
+        set_err(err, err_len, "out of memory");
+        return 1;
+    }
+    aoa->dev = dev;
+    aoa->intf = intf;
+    aoa->in_pipe = in_pipe;
+    aoa->out_pipe = out_pipe;
+    *out = aoa;
+    return 0;
+}
+
+void spefi_aoa_close(SpefiAoa *dev) {
+    if (dev == NULL) return;
+    if (dev->intf != NULL) {
+        (*dev->intf)->USBInterfaceClose(dev->intf);
+        (*dev->intf)->Release(dev->intf);
+    }
+    close_device(dev->dev);
+    free(dev);
+}
+
+int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms) {
+    if (dev == NULL || dev->intf == NULL || cap <= 0) return -1;
+    UInt32 size = (UInt32)cap;
+    IOReturn kr = (*dev->intf)->ReadPipeTO(dev->intf, dev->in_pipe, buf, &size, (UInt32)timeout_ms, (UInt32)timeout_ms);
+    if (kr == kIOReturnSuccess) return (int)size;
+    if (kr == kIOReturnTimeout || kr == kIOUSBTransactionTimeout) return 0;
+    return -1;
+}
+
+int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
+    if (dev == NULL || dev->intf == NULL || len < 0) return -1;
+    const UInt8 *bytes = (const UInt8 *)buf;
+    int off = 0;
+    while (off < len) {
+        IOReturn kr = (*dev->intf)->WritePipeTO(
+            dev->intf,
+            dev->out_pipe,
+            (void *)(bytes + off),
+            (UInt32)(len - off),
+            (UInt32)timeout_ms,
+            (UInt32)timeout_ms);
+        if (kr != kIOReturnSuccess) return -1;
+        off = len;
+    }
+    return len;
+}

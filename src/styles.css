@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --color-bg: #101410;
+  --color-surface: #181d19;
+  --color-surface-2: #222923;
+  --color-fg: #e7f0e6;
+  --color-muted: #93a396;
+  --color-primary: #d6ff4a;
+  --color-primary-fg: #142000;
+  --color-border: #2c352e;
+  --color-warn: #e2b657;
+  --radius-lg: 0.75rem;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html,
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+  }
+}

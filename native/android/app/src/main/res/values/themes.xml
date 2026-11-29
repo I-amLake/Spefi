@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Spefi" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#D6FF4A</item>
+        <item name="colorOnPrimary">#142000</item>
+        <item name="android:statusBarColor">#101410</item>
+        <item name="android:navigationBarColor">#101410</item>
+        <item name="android:windowBackground">#101410</item>
+    </style>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Spefi</string>
+    <string name="start">Start tethering</string>
+    <string name="stop">Stop tethering</string>
+    <string name="keep_awake">Allow background running</string>
+    <string name="subtitle">Shares this phone’s cellular link with a Mac over USB. Listening on localhost only.</string>
+</resources>
