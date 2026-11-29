@@ -1,0 +1,404 @@
+import { useEffect, useRef, useState } from "react";
+import { motion } from "motion/react";
+
+const STAGES = [
+  { kicker: "01", label: "PLUG IN", mbps: 0, density: 0 },
+  { kicker: "02", label: "REQ 51–53", mbps: 24, density: 0.22 },
+  { kicker: "03", label: "18D1:2D00", mbps: 96, density: 0.5 },
+  { kicker: "04", label: "UTUN LIVE", mbps: 312, density: 1 },
+] as const;
+
+function UsbMark() {
+  return (
+    <svg viewBox="0 0 54 22" className="mx-2 inline-block h-[0.62em] w-[1.5em] align-[-0.08em]" aria-hidden="true">
+      <rect x="1" y="1" width="52" height="20" rx="10" fill="#141922" stroke="rgba(240,244,250,0.28)" />
+      <rect x="8" y="7" width="16" height="8" rx="4" fill="#F59E0B" />
+      <rect x="30" y="7" width="16" height="8" rx="4" fill="#38BDF8" />
+    </svg>
+  );
+}
+
+export function HeroStage() {
+  const [stage, setStage] = useState(3);
+  const [plugged, setPlugged] = useState(true);
+  const busRef = useRef<HTMLCanvasElement>(null);
+  const sparkRef = useRef<HTMLCanvasElement>(null);
+  const stateRef = useRef({ stage: 3, plugged: true });
+  stateRef.current = { stage, plugged };
+  const target = plugged ? STAGES[stage].mbps : 0;
+  const shown = useLerp(target);
+
+  useEffect(() => {
+    const node = busRef.current;
+    if (!node) return;
+    const context = node.getContext("2d");
+    if (!context) return;
+    const canvas: HTMLCanvasElement = node;
+    const ctx: CanvasRenderingContext2D = context;
+    let raf = 0;
+    let plug = 1;
+    let vel = 0;
+    let dragging = false;
+    const packets = Array.from({ length: 28 }, (_, i) => ({
+      t: i / 28,
+      amber: i % 3 === 0,
+    }));
+
+    function resize() {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = parent.clientWidth;
+      const h = parent.clientHeight;
+      canvas.width = Math.max(1, Math.floor(w * dpr));
+      canvas.height = Math.max(1, Math.floor(h * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function pointerX(event: PointerEvent) {
+      const rect = canvas.getBoundingClientRect();
+      return event.clientX - rect.left;
+    }
+
+    function onDown(event: PointerEvent) {
+      const rect = canvas.getBoundingClientRect();
+      const x = pointerX(event);
+      const head = 72 + plug * (rect.width - 144);
+      if (Math.abs(x - head) < 36) {
+        dragging = true;
+        canvas.setPointerCapture(event.pointerId);
+      }
+    }
+
+    function onMove(event: PointerEvent) {
+      if (!dragging) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = pointerX(event);
+      plug = Math.min(1, Math.max(0, (x - 72) / Math.max(1, rect.width - 144)));
+      vel = 0;
+    }
+
+    function onUp() {
+      if (!dragging) return;
+      dragging = false;
+      setPlugged(plug > 0.62);
+    }
+
+    function draw() {
+      const parent = canvas.parentElement;
+      const w = parent?.clientWidth ?? 320;
+      const h = parent?.clientHeight ?? 150;
+      const want = stateRef.current.plugged ? 1 : 0;
+      if (!dragging) {
+        vel += (want - plug) * 0.16;
+        vel *= 0.74;
+        plug += vel;
+      }
+      ctx.clearRect(0, 0, w, h);
+      const y = h * 0.58;
+      const left = 36;
+      const right = w - 36;
+      ctx.fillStyle = "#10151d";
+      round(ctx, left - 18, y - 34, 28, 68, 8);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(240,244,250,0.16)";
+      ctx.stroke();
+      ctx.fillStyle = "#10151d";
+      round(ctx, right - 10, y - 40, 26, 80, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      const head = left + 16 + plug * (right - left - 42);
+      ctx.strokeStyle = "#1c2430";
+      ctx.lineWidth = 14;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(left + 8, y);
+      ctx.lineTo(head, y);
+      ctx.stroke();
+      ctx.strokeStyle = "#F59E0B";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(left + 8, y - 3);
+      ctx.lineTo(head - 8, y - 3);
+      ctx.stroke();
+      ctx.strokeStyle = "#38BDF8";
+      ctx.beginPath();
+      ctx.moveTo(left + 8, y + 3);
+      ctx.lineTo(head - 8, y + 3);
+      ctx.stroke();
+
+      ctx.fillStyle = "#252c38";
+      round(ctx, head - 10, y - 12, 22, 24, 8);
+      ctx.fill();
+
+      const density = stateRef.current.plugged ? STAGES[stateRef.current.stage].density : 0;
+      const count = Math.round(4 + density * 24);
+      if (plug > 0.9) {
+        for (let i = 0; i < count; i += 1) {
+          const packet = packets[i];
+          packet.t += 0.004 + density * 0.012;
+          if (packet.t > 1) packet.t -= 1;
+          const x = left + 12 + packet.t * (head - left - 24);
+          ctx.fillStyle = packet.amber ? "#FBBF24" : "#7DD3FC";
+          ctx.beginPath();
+          ctx.arc(x, y + (packet.amber ? -3 : 3), 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.fillStyle = "#5b6475";
+      ctx.font = "11px JetBrains Mono, ui-monospace, monospace";
+      ctx.fillText("ANDROID", left - 18, y - 46);
+      ctx.fillText("MACBOOK", right - 54, y - 52);
+      raf = requestAnimationFrame(draw);
+    }
+
+    resize();
+    canvas.addEventListener("pointerdown", onDown);
+    canvas.addEventListener("pointermove", onMove);
+    canvas.addEventListener("pointerup", onUp);
+    window.addEventListener("resize", resize);
+    raf = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(raf);
+      canvas.removeEventListener("pointerdown", onDown);
+      canvas.removeEventListener("pointermove", onMove);
+      canvas.removeEventListener("pointerup", onUp);
+      window.removeEventListener("resize", resize);
+    };
+  }, []);
+
+  useEffect(() => {
+    const node = sparkRef.current;
+    if (!node) return;
+    const context = node.getContext("2d");
+    if (!context) return;
+    const canvas: HTMLCanvasElement = node;
+    const ctx: CanvasRenderingContext2D = context;
+    const samples: number[] = Array.from({ length: 48 }, () => target);
+    let raf = 0;
+    let acc = 0;
+    let last = performance.now();
+    function draw(now: number) {
+      const dt = now - last;
+      last = now;
+      acc += dt;
+      if (acc > 180) {
+        acc = 0;
+        samples.shift();
+        const live = stateRef.current.plugged ? STAGES[stateRef.current.stage].mbps : 0;
+        const wobble = live === 0 ? 0 : Math.sin(now / 280) * 6;
+        samples.push(Math.max(0, live + wobble));
+      }
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.clientWidth || 160;
+      const h = canvas.clientHeight || 42;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.beginPath();
+      samples.forEach((value, index) => {
+        const x = (index / (samples.length - 1)) * w;
+        const y = h - 4 - (value / 360) * (h - 8);
+        if (index === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "#38BDF8";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      raf = requestAnimationFrame(draw);
+    }
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+
+  return (
+    <section className="relative overflow-hidden px-4 pb-8 pt-24 sm:px-6 sm:pt-28">
+      <Mosaic />
+      <div className="relative mx-auto max-w-6xl">
+        <p className="stamp">Zero Wi-Fi</p>
+        <h1 className="reveal display mt-4 max-w-4xl text-5xl text-ink sm:text-7xl">
+          300 Mbps 5G
+          <span className="mt-2 block">
+            over one <UsbMark /> cable.
+          </span>
+        </h1>
+        <p className="reveal mt-6 max-w-xl text-base leading-relaxed text-steel sm:text-lg">
+          Direct AOA 2.0 USB-C tethering from Android to MacBook. Zero Wi-Fi needed, zero ADB, zero sleep drops.
+        </p>
+
+        <div className="mt-10 grid items-end gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
+          <div className="relative" role="tablist" aria-label="Connection stages">
+            <div className="absolute left-3 right-3 top-3 h-px" style={{ background: "rgba(240,244,250,0.14)" }} />
+            <div className="grid grid-cols-4 gap-2">
+              {STAGES.map((item, index) => {
+                const active = index === stage;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setStage(index);
+                      setPlugged(true);
+                    }}
+                    className="relative min-h-11 pt-6 text-left"
+                  >
+                    <span
+                      className="absolute left-0 top-[9px] size-2.5 rounded-full border"
+                      style={{
+                        borderColor: active ? "#F59E0B" : "rgba(240,244,250,0.28)",
+                        background: active ? "#F59E0B" : "#06080D",
+                      }}
+                    />
+                    {active && (
+                      <motion.span
+                        layoutId="stage-tick"
+                        className="absolute left-0 top-8 h-px w-10 bg-copper"
+                        transition={{ type: "spring", stiffness: 360, damping: 30, mass: 0.8 }}
+                      />
+                    )}
+                    <span className="stamp block">{item.kicker}</span>
+                    <span className={`mt-1 block font-mono text-[11px] sm:text-xs ${active ? "text-ink" : "text-dim"}`}>
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <aside className="glass hairline w-full rounded-card p-4">
+            <p className="stamp">Throughput</p>
+            <p className="display tabular mt-2 text-5xl text-ink">
+              {Math.round(shown)}
+              <span className="ml-2 font-mono text-sm font-normal tracking-normal text-steel">Mbps</span>
+            </p>
+            <div className="mt-3 h-11">
+              <canvas ref={sparkRef} className="spark-canvas h-11 w-full" />
+            </div>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {["WI-FI: OFF", "ADB: OFF", "BUFFER: 32 KB"].map((chip) => (
+                <span key={chip} className="rounded-full border px-2 py-1 font-mono text-[10px] text-steel" style={{ borderColor: "rgba(240,244,250,0.14)" }}>
+                  {chip}
+                </span>
+              ))}
+            </div>
+          </aside>
+        </div>
+
+        <div className="relative mt-6 h-36 sm:h-40">
+          <canvas ref={busRef} className="bus-canvas h-full w-full touch-none" aria-label="Drag the USB-C plug to unplug the simulated cable" />
+        </div>
+        <p className="mt-3 max-w-sm text-xs text-dim">Drag the plug head. Routes drop the moment the cable leaves the port.</p>
+      </div>
+    </section>
+  );
+}
+
+function Mosaic() {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const context = node.getContext("2d");
+    if (!context) return;
+    const canvas: HTMLCanvasElement = node;
+    const ctx: CanvasRenderingContext2D = context;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let raf = 0;
+    let start = performance.now();
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const w = Math.max(1, canvas.clientWidth);
+      const h = Math.max(1, canvas.clientHeight);
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    function paint(pixel: number) {
+      const w = Math.max(1, canvas.clientWidth);
+      const h = Math.max(1, canvas.clientHeight);
+      if (pixel <= 2) {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, "#070a10");
+        g.addColorStop(0.55, "#0a1016");
+        g.addColorStop(1, "#101820");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "rgba(245,158,11,0.045)";
+        ctx.fillRect(w * 0.12, h * 0.22, w * 0.28, 2);
+        ctx.fillStyle = "rgba(56,189,248,0.05)";
+        ctx.fillRect(w * 0.48, h * 0.58, w * 0.26, 2);
+        return;
+      }
+      const size = pixel;
+      for (let y = 0; y < h; y += size) {
+        for (let x = 0; x < w; x += size) {
+          const nx = x / w;
+          const ny = y / h;
+          const v = 8 + ny * 10 + nx * 6;
+          ctx.fillStyle = `rgb(${v} ${v + 2} ${v + 8})`;
+          ctx.fillRect(x, y, size + 0.5, size + 0.5);
+        }
+      }
+    }
+    function tick(now: number) {
+      const t = reduced ? 1 : Math.min(1, (now - start) / 900);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const pixel = t >= 1 ? 1 : Math.max(16, 64 - eased * 48);
+      paint(pixel);
+      if (t < 1) raf = requestAnimationFrame(tick);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", resize);
+    };
+  }, []);
+  return <canvas ref={ref} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />;
+}
+
+function useLerp(target: number) {
+  const [value, setValue] = useState(target);
+  const ref = useRef(target);
+  useEffect(() => {
+    let raf = 0;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      ref.current = target;
+      setValue(target);
+      return;
+    }
+    const tick = () => {
+      ref.current += (target - ref.current) * 0.08;
+      if (Math.abs(target - ref.current) < 0.4) {
+        ref.current = target;
+        setValue(target);
+        return;
+      }
+      setValue(ref.current);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+  return value;
+}
+
+function round(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}

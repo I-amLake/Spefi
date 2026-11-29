@@ -1,10 +1,6 @@
 import Darwin
 import Foundation
 
-// Opened as root by the menu bar app. Default link is AOA bulk interface 0.
-// `--adb` keeps the localhost TCP fallback. Routes stay down until HELLO_ACK
-// and come down as soon as the USB read fails.
-
 var stopFlag: Int32 = 0
 signal(SIGPIPE, SIG_IGN)
 signal(SIGTERM, { _ in stopFlag = 1 })
@@ -15,8 +11,19 @@ if geteuid() != 0 {
     exit(2)
 }
 
+if CommandLine.arguments.contains("--check") {
+    exit(0)
+}
+if CommandLine.arguments.contains("--uninstall-sudoers") {
+    try? FileManager.default.removeItem(atPath: "/etc/sudoers.d/spefi")
+    try? FileManager.default.removeItem(atPath: "/Library/PrivilegedHelperTools/dev.spefi.tether.session")
+    try? FileManager.default.removeItem(atPath: "/Library/PrivilegedHelperTools/dev.spefi.tether.tun")
+    exit(0)
+}
+
 var port = SpefiProto.port
 var useAdb = false
+var resetOnStart = false
 var index = 1
 while index < CommandLine.arguments.count {
     let arg = CommandLine.arguments[index]
@@ -26,16 +33,44 @@ while index < CommandLine.arguments.count {
     } else if arg == "--adb" {
         useAdb = true
         index += 1
+    } else if arg == "--reset" {
+        resetOnStart = true
+        index += 1
     } else {
         index += 1
     }
 }
 
 let statusPath = "/tmp/spefi-status.json"
+let logPath = "/tmp/spefi-tun.log"
+
+func logTun(_ msg: String) {
+    let ts = ISO8601DateFormatter().string(from: Date())
+    let line = "[\(ts)] \(msg)\n"
+    if let attrs = try? FileManager.default.attributesOfItem(atPath: logPath),
+       let size = attrs[.size] as? UInt64, size > 200_000 {
+        try? Data().write(to: URL(fileURLWithPath: logPath))
+    }
+    if let data = line.data(using: .utf8) {
+        if let fh = FileHandle(forWritingAtPath: logPath) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            try? fh.close()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: logPath))
+            chmod(logPath, 0o644)
+        }
+    }
+}
 var state = "starting"
 var detail = "opening utun"
 var ifname = ""
+var phoneLinked = false
+var recvPct = 0
+var recvMbps = 0.0
 var engineBox: NatEngine?
+let linkLock = NSLock()
+var activeLink: RelayLink?
 
 func writeStatus() {
     let flows = engineBox?.flowCount ?? 0
@@ -46,8 +81,10 @@ func writeStatus() {
         pongAgo = -1
     }
     let safe = detail.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    let mbpsStr = String(format: "%.1f", recvMbps)
+    let linkedStr = phoneLinked ? "true" : "false"
     let json = """
-    {"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"detail":"\(safe)"}
+    {"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
     """
     let url = URL(fileURLWithPath: statusPath)
     try? json.data(using: .utf8)?.write(to: url, options: .atomic)
@@ -97,10 +134,15 @@ func controlLoop() {
         if text.hasPrefix("STOP") {
             stopFlag = 1
             engineBox?.requestStop()
+            linkLock.lock()
+            let cur = activeLink
+            activeLink = nil
+            linkLock.unlock()
+            cur?.close()
         }
         let reply = Array("OK\n".utf8)
-        _ = reply.withUnsafeBytes { raw in
-            if let base = raw.baseAddress { Darwin.write(cfd, base, raw.count) }
+        reply.withUnsafeBytes { raw in
+            if let base = raw.baseAddress { _ = Darwin.write(cfd, base, raw.count) }
         }
         close(cfd)
     }
@@ -128,8 +170,13 @@ func teardownRoutes() {
     keeper = nil
 }
 
+var reconnectFailures = 0
+logTun("spefi-tun started (useAdb=\(useAdb), resetOnStart=\(resetOnStart))")
+
 while stopFlag == 0 {
     state = "connecting"
+    recvPct = 0
+    recvMbps = 0.0
     detail = useAdb
         ? "waiting for adb forward on 127.0.0.1:\(port)"
         : "USB accessory handshake (Spefi / Tether / 1)"
@@ -139,6 +186,9 @@ while stopFlag == 0 {
         for _ in 0..<40 {
             if stopFlag != 0 { break }
             if let connected = try? FrameLink.connect(port: port) {
+                linkLock.lock()
+                activeLink = connected
+                linkLock.unlock()
                 do {
                     try connected.hello()
                     link = connected
@@ -151,20 +201,45 @@ while stopFlag == 0 {
             Thread.sleep(forTimeInterval: 0.5)
         }
     } else {
+        if resetOnStart {
+            resetOnStart = false
+            detail = "resetting USB accessory pipe"
+            logTun("manual USB reset requested")
+            writeStatus()
+            spefi_aoa_reset()
+        }
         while stopFlag == 0 && link == nil {
+            if reconnectFailures >= 2 {
+                reconnectFailures = 0
+                detail = "auto-resetting USB accessory pipe"
+                logTun("auto-resetting USB accessory pipe after handshake failures")
+                writeStatus()
+                spefi_aoa_reset()
+            }
             do {
                 let connected = try AoaLink.connect()
+                linkLock.lock()
+                activeLink = connected
+                linkLock.unlock()
+                if stopFlag != 0 {
+                    connected.close()
+                    break
+                }
                 do {
                     try connected.hello()
                     link = connected
                 } catch {
                     connected.close()
+                    reconnectFailures += 1
                     detail = "\(error)"
+                    logTun("hello failed (\(reconnectFailures)): \(error)")
                     writeStatus()
                     Thread.sleep(forTimeInterval: 0.6)
                 }
             } catch {
+                reconnectFailures += 1
                 detail = "\(error)"
+                logTun("connect failed (\(reconnectFailures)): \(error)")
                 writeStatus()
                 if stopFlag != 0 { break }
                 Thread.sleep(forTimeInterval: 0.8)
@@ -194,6 +269,11 @@ while stopFlag == 0 {
         utunWrite.unlock()
     }
     engineBox = engine
+    phoneLinked = true
+    recvPct = 100
+    recvMbps = 0.0
+    reconnectFailures = 0
+    logTun("session up on \(utun.name)")
     state = "up"
     detail = useAdb
         ? "routing through \(utun.name) via adb, Wi-Fi service not used"
@@ -203,30 +283,69 @@ while stopFlag == 0 {
     pump.start()
 
     let upSince = Date()
+    var lastStatusWrite = Date()
+    var lastMeterAt = Date()
+    var lastRxBytes: UInt64 = 0
+    var lastPhoneTxBytes: UInt64 = 0
+
     while stopFlag == 0 && !engine.linkDead {
         if let packet = utun.readPacket() {
             engine.ingest(ip: packet.ip)
         }
-        let quiet = Date().timeIntervalSince(engine.lastPong)
-        let missed = engine.sawPong ? quiet > 8 : Date().timeIntervalSince(upSince) > 8
+        let now = Date()
+        let quiet = now.timeIntervalSince(engine.lastPong)
+        let missed = engine.sawPong ? quiet > 30 : now.timeIntervalSince(upSince) > 30
         if missed {
             detail = "keepalive missed, reconnecting"
+            logTun("drop: keepalive missed (sawPong=\(engine.sawPong), quiet=\(Int(quiet))s, flows=\(engine.flowCount))")
             engine.requestStop()
             break
         }
-        writeStatus()
+        let meterElapsed = now.timeIntervalSince(lastMeterAt)
+        if meterElapsed >= 5.0 {
+            let snap = engine.metricsSnapshot()
+            let deltaRx = snap.rxBytes >= lastRxBytes ? (snap.rxBytes - lastRxBytes) : 0
+            let deltaTx = snap.phoneTxBytes >= lastPhoneTxBytes ? (snap.phoneTxBytes - lastPhoneTxBytes) : 0
+            recvMbps = (Double(deltaRx) * 8.0) / (meterElapsed * 1_000_000.0)
+            if deltaTx > 0 {
+                recvPct = min(100, Int((Double(deltaRx) * 100.0 / Double(deltaTx)).rounded()))
+            } else if deltaRx > 0 {
+                recvPct = 100
+            } else {
+                recvPct = 100
+            }
+            lastRxBytes = snap.rxBytes
+            lastPhoneTxBytes = snap.phoneTxBytes
+            lastMeterAt = now
+            writeStatus()
+            lastStatusWrite = now
+        } else if now.timeIntervalSince(lastStatusWrite) >= 0.5 {
+            writeStatus()
+            lastStatusWrite = now
+        }
     }
     engine.requestStop()
-    pump.join()
+    let joinDeadline = Date().addingTimeInterval(2.0)
+    while !pump.isFinished && Date() < joinDeadline { Thread.sleep(forTimeInterval: 0.01) }
     teardownRoutes()
     engineBox = nil
+    linkLock.lock()
+    activeLink = nil
+    linkLock.unlock()
     if stopFlag != 0 { break }
+    recvPct = 0
+    recvMbps = 0.0
+    if engine.linkDead { logTun("drop: linkDead (flows=\(engine.flowCount), err=\(engine.lastError))") }
+    reconnectFailures = 2
     state = "reconnecting"
     detail = "relay dropped, routes removed until it returns"
     writeStatus()
     Thread.sleep(forTimeInterval: 0.4)
 }
 
+phoneLinked = false
+recvPct = 0
+recvMbps = 0.0
 state = "stopping"
 detail = stopFlag != 0 ? "routes restored" : detail
 writeStatus()

@@ -29,6 +29,8 @@ class TetherService : Service() {
         val macConnected: Boolean = false,
         val cellular: Boolean = false,
         val flows: Int = 0,
+        val sentPct: Int = 0,
+        val sentMbps: Double = 0.0,
         val detail: String = "Stopped",
     )
 
@@ -39,6 +41,7 @@ class TetherService : Service() {
 
     @Volatile private var snapshot = Snapshot()
     @Volatile private var started = false
+    @Volatile private var activeSession: RelayServer? = null
 
     private var relay: RelayServer? = null
     private var cellular: CellularBinder? = null
@@ -50,6 +53,54 @@ class TetherService : Service() {
     private val usbGate = Any()
     private val main = Handler(Looper.getMainLooper())
 
+    private var lastCellRx: Long = 0
+    private var lastUsbTx: Long = 0
+    private var lastMeterNs: Long = 0
+
+    private val accessoryWatchdog = object : Runnable {
+        override fun run() {
+            if (!started) return
+            val idle = synchronized(usbGate) {
+                accessoryPfd == null && accessoryThread?.isAlive != true
+            }
+            if (idle) claimAttached()
+            main.postDelayed(this, 1500)
+        }
+    }
+
+    private val metricsTicker = object : Runnable {
+        override fun run() {
+            if (!started) return
+            val now = System.nanoTime()
+            val session = activeSession ?: relay
+            val connected = snapshot.macConnected
+            if (connected && session != null) {
+                val (cellRx, usbTx) = session.metrics()
+                val elapsedSec = if (lastMeterNs > 0) (now - lastMeterNs) / 1_000_000_000.0 else 5.0
+                val deltaCell = (cellRx - lastCellRx).coerceAtLeast(0L)
+                val deltaUsb = (usbTx - lastUsbTx).coerceAtLeast(0L)
+                val mbps = if (elapsedSec > 0.1) (deltaUsb * 8.0) / (elapsedSec * 1_000_000.0) else 0.0
+                val pct = if (deltaCell > 0L) {
+                    ((deltaUsb * 100.0) / deltaCell).toInt().coerceIn(0, 100)
+                } else {
+                    100
+                }
+                lastCellRx = cellRx
+                lastUsbTx = usbTx
+                lastMeterNs = now
+                publish(notify = false) { it.copy(sentPct = pct, sentMbps = mbps) }
+            } else {
+                lastCellRx = 0
+                lastUsbTx = 0
+                lastMeterNs = now
+                if (snapshot.sentPct != 0 || snapshot.sentMbps != 0.0) {
+                    publish(notify = false) { it.copy(sentPct = 0, sentMbps = 0.0) }
+                }
+            }
+            main.postDelayed(this, 5000)
+        }
+    }
+
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != UsbManager.ACTION_USB_ACCESSORY_DETACHED) return
@@ -58,6 +109,8 @@ class TetherService : Service() {
                 it.copy(
                     macConnected = false,
                     flows = 0,
+                    sentPct = 0,
+                    sentMbps = 0.0,
                     detail = "Cable unplugged. Plug it back in. The relay stays awake.",
                 )
             }
@@ -106,6 +159,13 @@ class TetherService : Service() {
         }
         cellular = binder
         binder.start()
+        lastCellRx = 0
+        lastUsbTx = 0
+        lastMeterNs = System.nanoTime()
+        main.removeCallbacks(accessoryWatchdog)
+        main.postDelayed(accessoryWatchdog, 1500)
+        main.removeCallbacks(metricsTicker)
+        main.postDelayed(metricsTicker, 5000)
         Log.i(
             TAG,
             "AOA ${AoaIdentity.MANUFACTURER} ${AoaIdentity.MODEL} ${AoaIdentity.DESCRIPTION} ${AoaIdentity.VERSION} ${AoaIdentity.URI} ${AoaIdentity.SERIAL}",
@@ -116,6 +176,8 @@ class TetherService : Service() {
                 macConnected = false,
                 cellular = binder.network != null,
                 flows = 0,
+                sentPct = 0,
+                sentMbps = 0.0,
                 detail = "Waiting for the USB accessory",
             )
         }
@@ -131,6 +193,8 @@ class TetherService : Service() {
                     it.copy(
                         macConnected = connected,
                         flows = if (connected) it.flows else 0,
+                        sentPct = if (connected) 100 else 0,
+                        sentMbps = if (connected) it.sentMbps else 0.0,
                     )
                 }
             },
@@ -168,15 +232,24 @@ class TetherService : Service() {
                 val session = RelayServer(
                     cellular = binder,
                     onMac = { connected ->
+                        if (connected) {
+                            lastCellRx = 0
+                            lastUsbTx = 0
+                            lastMeterNs = System.nanoTime()
+                        }
                         publish {
                             it.copy(
                                 macConnected = connected,
                                 flows = if (connected) it.flows else 0,
+                                sentPct = if (connected) 100 else 0,
+                                sentMbps = if (connected) it.sentMbps else 0.0,
                             )
                         }
                     },
                     onFlows = { n -> publish { it.copy(flows = n) } },
+                    onBroken = { closeAccessory() },
                 )
+                activeSession = session
                 try {
                     val input = FileInputStream(pfd.fileDescriptor)
                     val output = FileOutputStream(pfd.fileDescriptor)
@@ -186,12 +259,20 @@ class TetherService : Service() {
                 } catch (e: Exception) {
                     Log.i(TAG, "accessory ended: ${e.message}")
                 } finally {
+                    if (activeSession === session) activeSession = null
                     closeAccessory()
+                    synchronized(usbGate) {
+                        if (accessoryThread === Thread.currentThread()) {
+                            accessoryThread = null
+                        }
+                    }
                     publish {
                         it.copy(
                             macConnected = false,
                             flows = 0,
-                            detail = "Cable unplugged. Plug it back in. The relay stays awake.",
+                            sentPct = 0,
+                            sentMbps = 0.0,
+                            detail = "",
                         )
                     }
                 }
@@ -216,6 +297,9 @@ class TetherService : Service() {
     private fun shutdown() {
         if (!started && relay == null && accessoryThread == null) return
         started = false
+        main.removeCallbacks(accessoryWatchdog)
+        main.removeCallbacks(metricsTicker)
+        activeSession = null
         closeAccessory()
         accessoryThread?.join(1500)
         accessoryThread = null
@@ -242,9 +326,11 @@ class TetherService : Service() {
         return "$macText · $cellText · $flows flows"
     }
 
-    private fun publish(transform: (Snapshot) -> Snapshot) {
+    private fun publish(notify: Boolean = true, transform: (Snapshot) -> Snapshot) {
         val next: Snapshot
+        val changedDetail: Boolean
         synchronized(gate) {
+            val prevDetail = snapshot.detail
             val base = transform(snapshot)
             next = base.copy(
                 running = started,
@@ -254,10 +340,13 @@ class TetherService : Service() {
                     base.detail
                 },
             )
+            changedDetail = next.detail != prevDetail
             snapshot = next
         }
-        main.post {
-            if (started) promoteToForeground(next.detail)
+        if (notify && changedDetail) {
+            main.post {
+                if (started) promoteToForeground(next.detail)
+            }
         }
     }
 

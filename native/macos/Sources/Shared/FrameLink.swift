@@ -40,7 +40,7 @@ final class FrameLink: RelayLink {
         }
         if rc != 0 {
             let err = errno
-            close(fd)
+            Darwin.close(fd)
             errno = err
             throw spefiErrno("connect 127.0.0.1:\(port)")
         }

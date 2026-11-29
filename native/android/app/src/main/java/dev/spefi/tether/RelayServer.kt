@@ -11,21 +11,25 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Localhost splice. The Mac NAT speaks TCP/UDP state; this process only opens
- * real sockets on the cellular network and copies bytes. That is what keeps
- * throughput near line rate instead of checksum-ing every packet in Kotlin.
- */
 class RelayServer(
     private val cellular: CellularBinder,
     private val onMac: (Boolean) -> Unit,
     private val onFlows: (Int) -> Unit,
+    private val onBroken: () -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
     private var acceptThread: Thread? = null
+
+    private val cellRxBytes = AtomicLong(0)
+    private val usbTxBytes = AtomicLong(0)
+
+    fun metrics(): Pair<Long, Long> = cellRxBytes.get() to usbTxBytes.get()
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -84,10 +88,6 @@ class RelayServer(
         }
     }
 
-    /**
-     * One Mac session on an already-open stream. The accessory path uses this
-     * directly. The TCP listener passes `running` so Stop closes that session.
-     */
     fun serveConnection(nextFrame: () -> Protocol.Frame, output: OutputStream) {
         onMac(true)
         try {
@@ -98,46 +98,66 @@ class RelayServer(
         }
     }
 
+    private fun write64(value: Long): ByteArray {
+        val b = ByteArray(8)
+        for (i in 0..7) {
+            b[i] = ((value ushr ((7 - i) * 8)) and 0xFFL).toByte()
+        }
+        return b
+    }
+
     private fun serve(
         nextFrame: () -> Protocol.Frame,
         output: OutputStream,
         active: () -> Boolean,
     ) {
         val writer = FrameWriter(output)
-        val tcp = ConcurrentHashMap<Int, Socket>()
+        val tcp = ConcurrentHashMap<Int, TcpLeg>()
         val udp = ConcurrentHashMap<Int, UdpLeg>()
         val alive = AtomicBoolean(true)
 
         fun flowCount() = tcp.size + udp.size
 
+        fun failLink() {
+            if (alive.compareAndSet(true, false)) {
+                onBroken()
+            }
+        }
+
         try {
             while (alive.get() && active()) {
                 val frame = nextFrame()
                 when (frame.type) {
-                    Protocol.HELLO -> writer.send(Protocol.HELLO_ACK, 0, byteArrayOf(0, Protocol.VERSION.toByte()))
-                    Protocol.PING -> writer.send(Protocol.PONG, 0)
-                    Protocol.TCP_OPEN -> openTcp(frame.id, frame.payload, writer, tcp, alive, ::flowCount)
+                    Protocol.HELLO -> try {
+                        tcp.values.forEach { it.close() }
+                        udp.values.forEach { it.close() }
+                        tcp.clear()
+                        udp.clear()
+                        cellRxBytes.set(0)
+                        usbTxBytes.set(0)
+                        onFlows(0)
+                        writer.send(Protocol.HELLO_ACK, 0, byteArrayOf(0, Protocol.VERSION.toByte()))
+                    } catch (_: Exception) {
+                        failLink()
+                    }
+                    Protocol.PING -> try {
+                        writer.send(Protocol.PONG, 0, write64(usbTxBytes.get()))
+                    } catch (_: Exception) {
+                        failLink()
+                    }
+                    Protocol.TCP_OPEN -> openTcp(frame.id, frame.payload, writer, tcp, alive, ::failLink, ::flowCount)
                     Protocol.TCP_DATA -> {
-                        val socket = tcp[frame.id] ?: continue
-                        try {
-                            socket.getOutputStream().write(frame.payload)
-                        } catch (_: Exception) {
-                            closeTcp(frame.id, tcp, writer, alive, ::flowCount)
+                        val leg = tcp[frame.id] ?: continue
+                        if (!leg.enqueue(frame.payload)) {
+                            closeTcp(frame.id, tcp, writer, alive, ::failLink, ::flowCount)
                         }
                     }
                     Protocol.TCP_CLOSE -> {
-                        val socket = tcp.remove(frame.id) ?: continue
-                        try {
-                            socket.shutdownOutput()
-                        } catch (_: Exception) {
-                            try {
-                                socket.close()
-                            } catch (_: Exception) {
-                            }
-                        }
+                        val leg = tcp.remove(frame.id) ?: continue
+                        leg.finishOutput()
                         onFlows(flowCount())
                     }
-                    Protocol.UDP_OPEN -> openUdp(frame.id, frame.payload, writer, udp, alive, ::flowCount)
+                    Protocol.UDP_OPEN -> openUdp(frame.id, frame.payload, writer, udp, alive, ::failLink, ::flowCount)
                     Protocol.UDP_DATA -> udp[frame.id]?.send(frame.payload)
                     Protocol.UDP_CLOSE -> {
                         udp.remove(frame.id)?.close()
@@ -146,9 +166,10 @@ class RelayServer(
                 }
             }
         } catch (_: EOFException) {
+        } catch (_: Exception) {
         } finally {
             alive.set(false)
-            tcp.values.forEach { try { it.close() } catch (_: Exception) {} }
+            tcp.values.forEach { it.close() }
             udp.values.forEach { it.close() }
             tcp.clear()
             udp.clear()
@@ -159,18 +180,24 @@ class RelayServer(
         id: Int,
         payload: ByteArray,
         writer: FrameWriter,
-        tcp: ConcurrentHashMap<Int, Socket>,
+        tcp: ConcurrentHashMap<Int, TcpLeg>,
         alive: AtomicBoolean,
+        failLink: () -> Unit,
         flowCount: () -> Int,
     ) {
         val (host, port) = try {
             Protocol.parseEndpoint(payload)
-        } catch (e: Exception) {
-            writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(1))
+        } catch (_: Exception) {
+            try {
+                writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(1))
+            } catch (_: Exception) {
+                failLink()
+            }
             return
         }
         Thread({
             val socket = Socket()
+            var leg: TcpLeg? = null
             try {
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
@@ -178,26 +205,56 @@ class RelayServer(
                 socket.receiveBufferSize = 256 * 1024
                 cellular.bind(socket)
                 socket.connect(InetSocketAddress(host, port), 12_000)
-                tcp[id] = socket
-                writer.send(Protocol.TCP_OPEN_OK, id)
+                val created = TcpLeg(socket, alive) {
+                    closeTcp(id, tcp, writer, alive, failLink, flowCount)
+                }
+                leg = created
+                tcp[id] = created
+                created.start(id)
+                try {
+                    writer.send(Protocol.TCP_OPEN_OK, id)
+                } catch (_: Exception) {
+                    failLink()
+                    return@Thread
+                }
                 onFlows(flowCount())
-                val buf = ByteArray(32 * 1024)
+                val buf = ByteArray(12 * 1024)
                 val remote = socket.getInputStream()
                 while (alive.get()) {
                     val n = remote.read(buf)
                     if (n < 0) break
                     if (n == 0) continue
-                    writer.send(Protocol.TCP_DATA, id, buf.copyOf(n))
+                    cellRxBytes.addAndGet(n.toLong())
+                    try {
+                        writer.send(Protocol.TCP_DATA, id, buf.copyOf(n))
+                        usbTxBytes.addAndGet(n.toLong())
+                    } catch (_: Exception) {
+                        failLink()
+                        break
+                    }
                 }
             } catch (_: Exception) {
-                if (tcp[id] == null) writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(2))
+                if (tcp[id] == null && alive.get()) {
+                    try {
+                        writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(2))
+                    } catch (_: Exception) {
+                        failLink()
+                    }
+                }
             } finally {
-                tcp.remove(id)
+                tcp.remove(id)?.close()
+                leg?.close()
                 try {
                     socket.close()
                 } catch (_: Exception) {
                 }
-                if (alive.get()) writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(0))
+                if (alive.get()) {
+                    try {
+                        writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(0))
+                    } catch (_: Exception) {
+                        failLink()
+                    }
+                }
                 onFlows(flowCount())
             }
         }, "spefi-tcp-$id").start()
@@ -205,17 +262,21 @@ class RelayServer(
 
     private fun closeTcp(
         id: Int,
-        tcp: ConcurrentHashMap<Int, Socket>,
+        tcp: ConcurrentHashMap<Int, TcpLeg>,
         writer: FrameWriter,
         alive: AtomicBoolean,
+        failLink: () -> Unit,
         flowCount: () -> Int,
     ) {
-        val socket = tcp.remove(id) ?: return
-        try {
-            socket.close()
-        } catch (_: Exception) {
+        val leg = tcp.remove(id) ?: return
+        leg.close()
+        if (alive.get()) {
+            try {
+                writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(1))
+            } catch (_: Exception) {
+                failLink()
+            }
         }
-        if (alive.get()) writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(1))
         onFlows(flowCount())
     }
 
@@ -225,6 +286,7 @@ class RelayServer(
         writer: FrameWriter,
         udp: ConcurrentHashMap<Int, UdpLeg>,
         alive: AtomicBoolean,
+        failLink: () -> Unit,
         flowCount: () -> Int,
     ) {
         if (udp.containsKey(id)) return
@@ -234,7 +296,7 @@ class RelayServer(
             return
         }
         try {
-            val leg = UdpLeg(host, port, cellular, writer, id, alive) {
+            val leg = UdpLeg(host, port, cellular, writer, id, alive, cellRxBytes, usbTxBytes, failLink) {
                 udp.remove(id)
                 onFlows(flowCount())
             }
@@ -242,7 +304,71 @@ class RelayServer(
             leg.start()
             onFlows(flowCount())
         } catch (_: Exception) {
-            writer.send(Protocol.UDP_CLOSE, id)
+            if (alive.get()) {
+                try {
+                    writer.send(Protocol.UDP_CLOSE, id)
+                } catch (_: Exception) {
+                    failLink()
+                }
+            }
+        }
+    }
+
+    private class TcpLeg(
+        private val socket: Socket,
+        private val alive: AtomicBoolean,
+        private val onError: () -> Unit,
+    ) {
+        private val queue = LinkedBlockingQueue<ByteArray>(256)
+        @Volatile private var closed = false
+
+        fun start(id: Int) {
+            Thread({
+                try {
+                    val out = socket.getOutputStream()
+                    while (alive.get() && !closed) {
+                        val chunk = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                        if (chunk.isEmpty()) {
+                            try {
+                                socket.shutdownOutput()
+                            } catch (_: Exception) {
+                            }
+                            break
+                        }
+                        out.write(chunk)
+                    }
+                } catch (_: Exception) {
+                    if (!closed) onError()
+                }
+            }, "spefi-tcp-w-$id").start()
+        }
+
+        fun enqueue(data: ByteArray): Boolean {
+            if (closed) return false
+            if (data.isEmpty()) return true
+            return try {
+                queue.offer(data, 200, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun finishOutput() {
+            if (!closed && !queue.offer(ByteArray(0))) {
+                try {
+                    socket.shutdownOutput()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        fun close() {
+            closed = true
+            queue.clear()
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -253,6 +379,9 @@ class RelayServer(
         private val writer: FrameWriter,
         private val id: Int,
         private val alive: AtomicBoolean,
+        private val cellRxBytes: AtomicLong,
+        private val usbTxBytes: AtomicLong,
+        private val failLink: () -> Unit,
         private val onDead: () -> Unit,
     ) {
         private val socket = DatagramSocket(null).apply {
@@ -277,12 +406,25 @@ class RelayServer(
                             continue
                         }
                         last = System.nanoTime()
-                        writer.send(Protocol.UDP_DATA, id, packet.data.copyOf(packet.length))
+                        cellRxBytes.addAndGet(packet.length.toLong())
+                        try {
+                            writer.send(Protocol.UDP_DATA, id, packet.data.copyOf(packet.length))
+                            usbTxBytes.addAndGet(packet.length.toLong())
+                        } catch (_: Exception) {
+                            failLink()
+                            break
+                        }
                     }
                 } catch (_: Exception) {
                 } finally {
                     close()
-                    if (alive.get()) writer.send(Protocol.UDP_CLOSE, id)
+                    if (alive.get()) {
+                        try {
+                            writer.send(Protocol.UDP_CLOSE, id)
+                        } catch (_: Exception) {
+                            failLink()
+                        }
+                    }
                     onDead()
                 }
             }, "spefi-udp-$id")

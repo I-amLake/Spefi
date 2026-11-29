@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Spefi</string>
-    <string name="start">Start tethering</string>
-    <string name="stop">Stop tethering</string>
+    <string name="start">Start tether</string>
+    <string name="stop">Stop tether</string>
     <string name="keep_awake">Allow background running</string>
-    <string name="subtitle">Shares this phone’s cellular link with a Mac over a USB cable. Developer Options stay off.</string>
-    <string name="adb_fallback">ADB debug fallback (needs USB debugging)</string>
+    <string name="subtitle">Share this phone’s 5G with a Mac over one USB-C cable.</string>
+    <string name="adb_fallback">ADB debug fallback (127.0.0.1:8400)</string>
+    <string name="debug">Debug</string>
+    <string name="debug_hide">Hide debug</string>
+    <string name="adb_hint">Stop tether first</string>
 </resources>

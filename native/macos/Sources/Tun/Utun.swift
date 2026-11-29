@@ -47,6 +47,16 @@ struct Utun {
             close(fd)
             throw spefiErrno("UTUN_OPT_IFNAME")
         }
+        var sockBuf: Int32 = 2 * 1024 * 1024
+        if setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sockBuf, socklen_t(MemoryLayout<Int32>.size)) != 0 {
+            sockBuf = 512 * 1024
+            setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sockBuf, socklen_t(MemoryLayout<Int32>.size))
+        }
+        sockBuf = 2 * 1024 * 1024
+        if setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sockBuf, socklen_t(MemoryLayout<Int32>.size)) != 0 {
+            sockBuf = 512 * 1024
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sockBuf, socklen_t(MemoryLayout<Int32>.size))
+        }
         var tv = timeval(tv_sec: 0, tv_usec: 400_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         return Utun(fd: fd, name: String(cString: ifname))
@@ -77,12 +87,19 @@ struct Utun {
         try frame.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             var off = 0
+            var retries = 0
             while off < raw.count {
                 let n = Darwin.write(fd, base.advanced(by: off), raw.count - off)
                 if n < 0 {
                     if errno == EINTR { continue }
+                    if (errno == ENOBUFS || errno == EAGAIN || errno == EWOULDBLOCK) && retries < 25 {
+                        retries += 1
+                        usleep(1000)
+                        continue
+                    }
                     throw spefiErrno("utun write")
                 }
+                retries = 0
                 off += n
             }
         }

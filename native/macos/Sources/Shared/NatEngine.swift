@@ -29,6 +29,7 @@ final class Flow {
     var synAckSent = false
     var opening = false
     var lastActive = Date()
+    var stalledSince: Date? = nil
 
     init(id: UInt32, key: FlowKey, udp: Bool) {
         self.id = id
@@ -45,6 +46,7 @@ final class NatEngine {
     let link: RelayLink
     var onOutgoingPacket: ((UInt8, [UInt8]) -> Void)?
     private(set) var linkDead = false
+    private(set) var lastError = ""
     private(set) var lastPong = Date()
     private(set) var sawPong = false
 
@@ -55,6 +57,8 @@ final class NatEngine {
     private let lock = NSLock()
     private var stopped = false
     private var lastPing = Date.distantPast
+    private var usbRxBytes: UInt64 = 0
+    private var phoneTxBytes: UInt64 = 0
 
     init(link: RelayLink) {
         self.link = link
@@ -64,6 +68,12 @@ final class NatEngine {
         lock.lock()
         defer { lock.unlock() }
         return flows.count
+    }
+
+    func metricsSnapshot() -> (rxBytes: UInt64, phoneTxBytes: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (usbRxBytes, phoneTxBytes)
     }
 
     func requestStop() {
@@ -82,15 +92,16 @@ final class NatEngine {
 
     /// Blocks until the phone link dies or `requestStop` closes it.
     func pumpPhone() {
-        while !isStopped {
-            if buffersTooFull() {
-                Thread.sleep(forTimeInterval: 0.002)
-                continue
-            }
-            if Date().timeIntervalSince(lastPing) > 3 {
+        while !isStopped() {
+            if Date().timeIntervalSince(lastPing) > 2.5 {
                 lastPing = Date()
-                try? link.send(type: SpefiProto.ping, id: 0, payload: [])
-                sweepUdp()
+                do {
+                    try link.send(type: SpefiProto.ping, id: 0, payload: [])
+                } catch {
+                    lastError = "ping: \(error)"
+                    break
+                }
+                sweepFlows()
             }
             if !link.waitReadable(ms: 200) { continue }
             do {
@@ -100,6 +111,7 @@ final class NatEngine {
                 }
                 flush(effects)
             } catch {
+                lastError = "recv: \(error)"
                 break
             }
         }
@@ -119,13 +131,30 @@ final class NatEngine {
         return false
     }
 
-    private func sweepUdp() {
+    private func sweepFlows() {
         let effects = mutate { effects in
             let now = Date()
-            for flow in self.flows.values where flow.udp && now.timeIntervalSince(flow.lastActive) > 45 {
-                effects.frames.append((SpefiProto.udpClose, flow.id, []))
-                self.flows.removeValue(forKey: flow.key)
-                self.byId.removeValue(forKey: flow.id)
+            let snapshot = Array(self.flows.values)
+            for flow in snapshot {
+                if flow.udp {
+                    if now.timeIntervalSince(flow.lastActive) > 45 {
+                        effects.frames.append((SpefiProto.udpClose, flow.id, []))
+                        self.drop(flow)
+                    }
+                    continue
+                }
+                if flow.opening && now.timeIntervalSince(flow.lastActive) > 20 {
+                    effects.frames.append((SpefiProto.tcpClose, flow.id, [1]))
+                    effects.packets.append((flow.key.af, self.rstPacket(flow)))
+                    self.drop(flow)
+                } else if let stalled = flow.stalledSince, !flow.sendBuf.isEmpty, now.timeIntervalSince(stalled) > 15 {
+                    effects.frames.append((SpefiProto.tcpClose, flow.id, [1]))
+                    effects.packets.append((flow.key.af, self.rstPacket(flow)))
+                    self.drop(flow)
+                } else if now.timeIntervalSince(flow.lastActive) > 600 {
+                    effects.frames.append((SpefiProto.tcpClose, flow.id, [0]))
+                    self.drop(flow)
+                }
             }
         }
         flush(effects)
@@ -153,6 +182,13 @@ final class NatEngine {
         case SpefiProto.pong:
             lastPong = Date()
             sawPong = true
+            if frame.payload.count >= 8 {
+                var tx: UInt64 = 0
+                for i in 0..<8 {
+                    tx = (tx << 8) | UInt64(frame.payload[i])
+                }
+                phoneTxBytes = tx
+            }
         case SpefiProto.tcpOpenOk:
             guard let flow = byId[frame.id], !flow.udp else { return }
             sendSynAck(flow, effects: &effects)
@@ -161,10 +197,16 @@ final class NatEngine {
             effects.packets.append((flow.key.af, rstPacket(flow)))
             drop(flow)
         case SpefiProto.tcpData:
+            usbRxBytes &+= UInt64(frame.payload.count)
             guard let flow = byId[frame.id], flow.synAckSent else { return }
             flow.lastActive = Date()
             flow.sendBuf.append(contentsOf: frame.payload)
             flushSend(flow, effects: &effects)
+            if flow.sendBuf.count > 2_000_000 {
+                effects.frames.append((SpefiProto.tcpClose, flow.id, [1]))
+                effects.packets.append((flow.key.af, rstPacket(flow)))
+                drop(flow)
+            }
         case SpefiProto.tcpClose:
             guard let flow = byId[frame.id] else { return }
             if !flow.serverFin {
@@ -173,6 +215,7 @@ final class NatEngine {
             }
             if flow.clientFin { drop(flow) }
         case SpefiProto.udpData:
+            usbRxBytes &+= UInt64(frame.payload.count)
             guard let flow = byId[frame.id], flow.udp else { return }
             flow.lastActive = Date()
             effects.packets.append((flow.key.af, udpPacket(flow, payload: frame.payload)))
@@ -246,7 +289,11 @@ final class NatEngine {
         let key = FlowKey(af: af, src: Data(src), srcPort: srcPort, dst: Data(dst), dstPort: dstPort)
 
         if flags & 0x02 != 0 && flags & 0x10 == 0 {
-            if flows[key] != nil { return }
+            if let existing = flows[key] {
+                if existing.opening { return }
+                effects.frames.append((SpefiProto.tcpClose, existing.id, [1]))
+                drop(existing)
+            }
             let flow = Flow(id: nextId, key: key, udp: false)
             nextId &+= 1
             flow.opening = true
@@ -271,7 +318,7 @@ final class NatEngine {
         if flags & 0x10 != 0, flow.synAckSent {
             let advance = Int32(bitPattern: ack &- flow.sndUna)
             let within = Int32(bitPattern: ack &- flow.sndNxt) <= 0
-            if advance > 0 && within { flow.sndUna = ack }
+            if advance > 0 && within { flow.sndUna = ack; flow.stalledSince = nil }
             let scaled = UInt32(window) << UInt32(flow.peerScale)
             flow.peerWindow = scaled == 0 ? 0 : scaled
             flushSend(flow, effects: &effects)
@@ -361,6 +408,11 @@ final class NatEngine {
             let packet = tcpPacket(flow: flow, seq: flow.sndNxt, ack: flow.clientNext, flags: 0x18, payload: chunk, options: [])
             flow.sndNxt &+= UInt32(n)
             effects.packets.append((flow.key.af, packet))
+        }
+        if flow.sendBuf.isEmpty {
+            flow.stalledSince = nil
+        } else if flow.stalledSince == nil {
+            flow.stalledSince = Date()
         }
     }
 

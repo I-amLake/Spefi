@@ -29,6 +29,16 @@ swiftc -O -sdk "$SDK" -target "$TARGET" \
   -o "$APP/Contents/MacOS/spefi-tun"
 
 cp Info.plist "$APP/Contents/Info.plist"
+
+ICONSET="$OUT/AppIcon.iconset"
+mkdir -p "$ICONSET"
+swiftc -O -sdk "$SDK" -target "$TARGET" \
+  -framework AppKit -framework CoreGraphics \
+  icon/DrawIcon.swift -o "$OUT/draw-icon"
+"$OUT/draw-icon" "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -f "$OUT/draw-icon"
+
 chmod +x "$APP/Contents/MacOS/Spefi" "$APP/Contents/MacOS/spefi-tun"
 codesign --force --sign - "$APP/Contents/MacOS/spefi-tun"
 codesign --force --sign - "$APP"

@@ -25,17 +25,30 @@ final class AoaLink: RelayLink {
     }
 
     func hello() throws {
-        try send(type: SpefiProto.hello, id: 0, payload: [
+        let payload: [UInt8] = [
             UInt8(SpefiProto.version >> 8),
             UInt8(SpefiProto.version & 0xFF),
-        ])
-        let deadline = Date().addingTimeInterval(25)
+        ]
+        try send(type: SpefiProto.hello, id: 0, payload: payload)
+        var lastHello = Date()
+        let deadline = Date().addingTimeInterval(12)
         while Date() < deadline {
-            if let reply = try pull(timeoutMs: 500) {
-                if reply.type != SpefiProto.helloAck {
-                    throw LinkError.message("phone did not ack hello (type \(reply.type))")
+            if Date().timeIntervalSince(lastHello) >= 2.0 {
+                try send(type: SpefiProto.hello, id: 0, payload: payload)
+                lastHello = Date()
+            }
+            do {
+                if let reply = try pull(timeoutMs: 400) {
+                    if reply.type == SpefiProto.helloAck {
+                        return
+                    }
+                    continue
                 }
-                return
+            } catch {
+                if dead { throw error }
+                inbox.removeAll(keepingCapacity: true)
+                try send(type: SpefiProto.hello, id: 0, payload: payload)
+                lastHello = Date()
             }
         }
         throw LinkError.message("phone did not ack hello. Accept the USB accessory prompt on the phone.")
@@ -67,7 +80,7 @@ final class AoaLink: RelayLink {
         guard let dev, !dead else { throw LinkError.message("USB closed") }
         let n: Int32 = frame.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return -1 }
-            return spefi_aoa_write(dev, base, Int32(raw.count), 2000)
+            return spefi_aoa_write(dev, base, Int32(raw.count), 10000)
         }
         if n != Int32(frame.count) {
             dead = true

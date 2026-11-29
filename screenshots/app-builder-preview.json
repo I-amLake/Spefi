@@ -6,10 +6,10 @@
       "height": 800,
       "status": 200,
       "title": "Spefi",
-      "hasCanvas": false,
-      "bodyTextLen": 1712,
-      "bodyTextHash": "29620aadbf227c88afd7fddca83d1d61415994fb248386765c27946d947f68b1",
-      "bodyTextPrefix": "SPEFI USB-C tether that does not touch Wi-Fi Android foreground ",
+      "hasCanvas": true,
+      "bodyTextLen": 5201,
+      "bodyTextHash": "a9b959c088d75499ac651a53057d93360832dcfc073fd4b9eec2bb457566ea71",
+      "bodyTextPrefix": "Spefi Path Sandbox Source Build Guide Download Zip ZERO WI-FI 30",
       "horizontalOverflow": false,
       "consoleErrors": [],
       "pageErrors": [],
@@ -20,10 +20,10 @@
       "height": 844,
       "status": 200,
       "title": "Spefi",
-      "hasCanvas": false,
-      "bodyTextLen": 1712,
-      "bodyTextHash": "29620aadbf227c88afd7fddca83d1d61415994fb248386765c27946d947f68b1",
-      "bodyTextPrefix": "SPEFI USB-C tether that does not touch Wi-Fi Android foreground ",
+      "hasCanvas": true,
+      "bodyTextLen": 5248,
+      "bodyTextHash": "900c9c19e4c92faaefbb30fae50f5917e14da3fe55cb26f22d434eff0970dbb9",
+      "bodyTextPrefix": "Spefi Path Sandbox Source Build Guide Download Zip ZERO WI-FI 30",
       "horizontalOverflow": false,
       "consoleErrors": [],
       "pageErrors": [],
@@ -31,7 +31,8 @@
     }
   },
   "brandWarnings": [
-    "BRAND NOTE: no custom public/og.jpg — the platform will serve the og.grok.me placeholder. Custom cards are the default for games of every kind (DOM board/word games included), whimsical apps, creative tools, and brand-forward pages — only plain utilities (converters, CRUD trackers, admin dashboards) keep the placeholder. If this app is not a plain utility, finish the brand-asset pass per /workspace/.grok/skills/og/SKILL.md."
+    "BRAND WARNING: this looks like a game/canvas app but src/lib/og/site.json is missing \"type\": \"x:game\". X uses og:type=x:game to present the unfurl as a game card — set it in /workspace/src/lib/og/site.json per /workspace/.grok/skills/og/SKILL.md. Do not invent x:type or overload twitter:card as the game signal.",
+    "BRAND WARNING: this looks like a game/canvas app but /workspace/public/x-banner.jpg is missing. Games need a 50:11 X feed card (1200×264 JPEG) at public/x-banner.jpg — open /workspace/.grok/skills/og/SKILL.md and finish the brand-asset pass."
   ],
   "authWarnings": [],
   "verdictFile": "/workspace/screenshots/app-builder-preview.json"

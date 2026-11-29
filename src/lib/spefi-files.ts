@@ -16,6 +16,9 @@ import iconXml from "../../native/android/app/src/main/res/drawable/ic_launcher.
 import accessoryXml from "../../native/android/app/src/main/res/xml/accessory_filter.xml?raw";
 import aoaIdKt from "../../native/android/app/src/main/java/dev/spefi/tether/AoaIdentity.kt?raw";
 import accessoryKt from "../../native/android/app/src/main/java/dev/spefi/tether/AccessoryReader.kt?raw";
+import iconFg from "../../native/android/app/src/main/res/drawable/ic_launcher_foreground.xml?raw";
+import iconBg from "../../native/android/app/src/main/res/drawable/ic_launcher_background.xml?raw";
+import adaptiveIcon from "../../native/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml?raw";
 import buildSh from "../../native/macos/build.sh?raw";
 import infoPlist from "../../native/macos/Info.plist?raw";
 import extInfo from "../../native/macos/PacketTunnel.Info.plist?raw";
@@ -31,6 +34,7 @@ import aoaH from "../../native/macos/Sources/Tun/aoa.h?raw";
 import aoaC from "../../native/macos/Sources/Tun/aoa.c?raw";
 import aoaSwift from "../../native/macos/Sources/Tun/AoaLink.swift?raw";
 import mainSwift from "../../native/macos/Sources/Tun/main.swift?raw";
+import drawIcon from "../../native/macos/icon/DrawIcon.swift?raw";
 import appSwift from "../../native/macos/Sources/App/SpefiApp.swift?raw";
 import menuSwift from "../../native/macos/Sources/App/MenuContentView.swift?raw";
 import modelSwift from "../../native/macos/Sources/App/AppModel.swift?raw";
@@ -61,6 +65,9 @@ export const sourceFiles: SourceFile[] = [
   { path: "android/.../accessory_filter.xml", platform: "android", body: accessoryXml },
   { path: "android/.../AoaIdentity.kt", platform: "android", body: aoaIdKt },
   { path: "android/.../AccessoryReader.kt", platform: "android", body: accessoryKt },
+  { path: "android/.../ic_launcher_foreground.xml", platform: "android", body: iconFg },
+  { path: "android/.../ic_launcher_background.xml", platform: "android", body: iconBg },
+  { path: "android/.../mipmap/ic_launcher.xml", platform: "android", body: adaptiveIcon },
   { path: "macos/build.sh", platform: "macos", body: buildSh },
   { path: "macos/Info.plist", platform: "macos", body: infoPlist },
   { path: "macos/PacketTunnel.Info.plist", platform: "macos", body: extInfo },
@@ -76,6 +83,7 @@ export const sourceFiles: SourceFile[] = [
   { path: "macos/Sources/Tun/aoa.c", platform: "macos", body: aoaC },
   { path: "macos/Sources/Tun/AoaLink.swift", platform: "macos", body: aoaSwift },
   { path: "macos/Sources/Tun/main.swift", platform: "macos", body: mainSwift },
+  { path: "macos/icon/DrawIcon.swift", platform: "macos", body: drawIcon },
   { path: "macos/Sources/App/SpefiApp.swift", platform: "macos", body: appSwift },
   { path: "macos/Sources/App/MenuContentView.swift", platform: "macos", body: menuSwift },
   { path: "macos/Sources/App/AppModel.swift", platform: "macos", body: modelSwift },

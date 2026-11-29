@@ -67,24 +67,14 @@ final class RouteKeeper {
     }
 
     private func saveAndSetDNS() {
-        let probe = shellScutil("show State:/Network/Global/DNS\nquit\n")
-        hadDNS = probe.contains("ServerAddresses")
-        if hadDNS {
-            _ = shellScutil("get State:/Network/Global/DNS\nset State:/Network/Spefi/SavedDNS\nquit\n")
-        }
-        _ = shellScutil("d.init\nd.add ServerAddresses * 1.1.1.1 8.8.8.8\nset State:/Network/Global/DNS\nquit\n")
+        let script = "d.init\nd.add ServerAddresses * 1.1.1.1 8.8.8.8\nset State:/Network/Service/Spefi/DNS\nd.init\nd.add Addresses * 10.66.66.1\nd.add DestAddresses * 10.66.66.1\nd.add InterfaceName \(ifname)\nd.add Router 10.66.66.1\nd.add OverridePrimary # 1\nset State:/Network/Service/Spefi/IPv4\nquit\n"
+        _ = shellScutil(script)
         replacedDNS = true
     }
 
     private func restoreDNS() {
         guard replacedDNS else { return }
-        if hadDNS {
-            _ = shellScutil(
-                "get State:/Network/Spefi/SavedDNS\nset State:/Network/Global/DNS\nremove State:/Network/Spefi/SavedDNS\nquit\n"
-            )
-        } else {
-            _ = shellScutil("remove State:/Network/Global/DNS\nquit\n")
-        }
+        _ = shellScutil("remove State:/Network/Service/Spefi/DNS\nremove State:/Network/Service/Spefi/IPv4\nquit\n")
         replacedDNS = false
     }
 

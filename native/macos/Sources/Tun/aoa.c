@@ -124,6 +124,7 @@ static int send_identity(IOUSBDeviceInterface500 **dev) {
     };
     UInt8 out_type = USBmakebmRequestType(kUSBOut, kUSBVendor, kUSBDevice);
     for (UInt16 i = 0; i < 6; i++) {
+        if (strings[i][0] == '\0') continue;
         /* AOA wants the trailing NUL inside wLength. */
         UInt16 len = (UInt16)(strlen(strings[i]) + 1);
         if (control(dev, out_type, 52, i, (void *)strings[i], len) != kIOReturnSuccess) return 0;
@@ -233,6 +234,15 @@ static IOUSBDeviceInterface500 **find_accessory_device(void) {
     return dev;
 }
 
+void spefi_aoa_reset(void) {
+    IOUSBDeviceInterface500 **dev = find_accessory_device();
+    if (dev != NULL) {
+        (*dev)->USBDeviceReEnumerate(dev, 0);
+        close_device(dev);
+        usleep(1200000);
+    }
+}
+
 int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
     *out = NULL;
     IOUSBDeviceInterface500 **dev = find_accessory_device();
@@ -335,6 +345,11 @@ int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms) {
 
     UInt32 size = (UInt32)cap;
     IOReturn kr = (*intf)->ReadPipeTO(intf, pipe, buf, &size, (UInt32)timeout_ms, (UInt32)timeout_ms);
+    if (kr == kIOUSBPipeStalled) {
+        (*intf)->ClearPipeStallBothEnds(intf, pipe);
+        size = (UInt32)cap;
+        kr = (*intf)->ReadPipeTO(intf, pipe, buf, &size, (UInt32)timeout_ms, (UInt32)timeout_ms);
+    }
     release_aoa(dev);
     if (kr == kIOReturnSuccess) return (int)size;
     if (kr == kIOReturnTimeout || kr == kIOUSBTransactionTimeout) return 0;
@@ -361,6 +376,16 @@ int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
         (UInt32)len,
         (UInt32)timeout_ms,
         (UInt32)timeout_ms);
+    if (kr == kIOUSBPipeStalled) {
+        (*intf)->ClearPipeStallBothEnds(intf, pipe);
+        kr = (*intf)->WritePipeTO(
+            intf,
+            pipe,
+            (void *)bytes,
+            (UInt32)len,
+            (UInt32)timeout_ms,
+            (UInt32)timeout_ms);
+    }
     release_aoa(dev);
     if (kr != kIOReturnSuccess) return -1;
     return len;
