@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
 
 const OPTIONS = [
   { href: "/downloads/Spefi.dmg", file: "Spefi.dmg", label: "macOS" },
   { href: "/downloads/Spefi.apk", file: "Spefi.apk", label: "Android" },
 ] as const;
 
+const pop = { type: "spring" as const, stiffness: 640, damping: 13, mass: 0.55 };
+
 export function DownloadMenu() {
   const [open, setOpen] = useState(false);
+  const reduce = useReducedMotion();
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -38,18 +42,21 @@ export function DownloadMenu() {
         <span aria-hidden="true" className="font-mono text-[10px]">{open ? "−" : "+"}</span>
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 z-30 mt-2 flex w-36 flex-col gap-2">
-          {OPTIONS.map((item) => (
-            <a
+        <div role="menu" className="absolute right-0 z-30 mt-2 flex flex-col items-end gap-1.5">
+          {OPTIONS.map((item, index) => (
+            <motion.a
               key={item.label}
               role="menuitem"
               href={item.href}
               download={item.file}
               onClick={() => setOpen(false)}
-              className="inline-flex min-h-11 items-center justify-center rounded-full bg-ink px-5 text-sm font-semibold text-void"
+              initial={reduce ? false : { opacity: 0, y: -16, scale: 0.8 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={reduce ? { duration: 0 } : { ...pop, delay: index * 0.05 }}
+              className="inline-flex h-8 items-center justify-center rounded-full border border-white/35 bg-ink/75 px-3 text-xs font-semibold text-void backdrop-blur-md"
             >
               {item.label}
-            </a>
+            </motion.a>
           ))}
         </div>
       )}
