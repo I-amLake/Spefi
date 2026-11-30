@@ -628,176 +628,176 @@ var public_assets_data_default = {
 	"/favicon.svg": {
 		"type": "image/svg+xml",
 		"etag": "\"422-1QkJYaRbheC4cgwSxNa+w54mnw8\"",
-		"mtime": "2026-11-29T18:10:27.195Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 1058,
 		"path": "../favicon.svg"
 	},
 	"/icon-180.png": {
 		"type": "image/png",
 		"etag": "\"663-w6wf4h+I4bA9HL5vo755dnmnIDo\"",
-		"mtime": "2026-11-29T18:10:27.199Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 1635,
 		"path": "../icon-180.png"
 	},
 	"/icon-512.png": {
 		"type": "image/png",
 		"etag": "\"1694-U1QYpmmXLjcE+UqKNPP6fFjmvRA\"",
-		"mtime": "2026-11-29T18:10:27.195Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 5780,
 		"path": "../icon-512.png"
 	},
 	"/icon-mark.svg": {
 		"type": "image/svg+xml",
 		"etag": "\"427-wVIBr9ncXDo3vjAL+DTOE50xt3Q\"",
-		"mtime": "2026-11-29T18:10:27.195Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 1063,
 		"path": "../icon-mark.svg"
 	},
 	"/og.jpg": {
 		"type": "image/jpeg",
 		"etag": "\"784c-jdLEYY1aziJSZsiNkuUU8PMIpjg\"",
-		"mtime": "2026-11-29T18:10:27.195Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 30796,
 		"path": "../og.jpg"
 	},
 	"/spefi-native.zip": {
 		"type": "application/zip",
 		"etag": "\"1c8e4-Rg++YiVMdp9qCDOfnseua/HFDAo\"",
-		"mtime": "2026-11-29T18:10:27.199Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 116964,
 		"path": "../spefi-native.zip"
 	},
 	"/__grok/icon-180.png": {
 		"type": "image/png",
 		"etag": "\"834-Xk8vfS0DTFn7ggtkfEduWTcNWGE\"",
-		"mtime": "2026-11-29T18:10:27.199Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 2100,
 		"path": "../__grok/icon-180.png"
 	},
 	"/assets/ScrollTrigger-muPj4UZS.js": {
 		"type": "text/javascript; charset=utf-8",
 		"etag": "\"a760-9FRMPQvu0onwDAqo7BKgEw25iEw\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
+		"mtime": "2026-11-30T07:07:51.800Z",
 		"size": 42848,
 		"path": "../assets/ScrollTrigger-muPj4UZS.js"
 	},
-	"/assets/github-7rBPjCIa.js": {
+	"/assets/download-menu-BO52tgLT.js": {
 		"type": "text/javascript; charset=utf-8",
-		"etag": "\"900f-qGoYvRzL8Vfb6h6GP0qRPH493e8\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
-		"size": 36879,
-		"path": "../assets/github-7rBPjCIa.js"
+		"etag": "\"2253b-Zb/Tk5x8jgDXoxIduJMRZlbSOHg\"",
+		"mtime": "2026-11-30T07:07:51.800Z",
+		"size": 140603,
+		"path": "../assets/download-menu-BO52tgLT.js"
+	},
+	"/assets/github-BHZLrb3y.js": {
+		"type": "text/javascript; charset=utf-8",
+		"etag": "\"907a-LYFy8ia/Myt9YcoLT5/XdInSKxc\"",
+		"mtime": "2026-11-30T07:07:51.800Z",
+		"size": 36986,
+		"path": "../assets/github-BHZLrb3y.js"
 	},
 	"/assets/gsap-CDSk5lG8.js": {
 		"type": "text/javascript; charset=utf-8",
 		"etag": "\"112f7-Vp/WXXA3bumVwGKoOC1KPC0lW5k\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
+		"mtime": "2026-11-30T07:07:51.800Z",
 		"size": 70391,
 		"path": "../assets/gsap-CDSk5lG8.js"
+	},
+	"/assets/index-CCCgVERD.js": {
+		"type": "text/javascript; charset=utf-8",
+		"etag": "\"6ac84-GqQUHyDzn9kh3yIvuY84bQDsbcg\"",
+		"mtime": "2026-11-30T07:07:51.800Z",
+		"size": 437380,
+		"path": "../assets/index-CCCgVERD.js"
 	},
 	"/assets/lenis-B9mkTIhM.js": {
 		"type": "text/javascript; charset=utf-8",
 		"etag": "\"542b-RD8VCQrsQjUpJC10ZovErGY+DwE\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
+		"mtime": "2026-11-30T07:07:51.800Z",
 		"size": 21547,
 		"path": "../assets/lenis-B9mkTIhM.js"
 	},
-	"/assets/mark-olMMdIbO.js": {
+	"/assets/routes-wsYguQmT.js": {
 		"type": "text/javascript; charset=utf-8",
-		"etag": "\"21f24-0s6SKzLYYkAFlupioCWjpdmICSc\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
-		"size": 139044,
-		"path": "../assets/mark-olMMdIbO.js"
+		"etag": "\"3f960-2pFvx7puS1YN6oKYJnj3up0BAOo\"",
+		"mtime": "2026-11-30T07:07:51.800Z",
+		"size": 260448,
+		"path": "../assets/routes-wsYguQmT.js"
 	},
-	"/assets/index-DUlY-hhV.js": {
-		"type": "text/javascript; charset=utf-8",
-		"etag": "\"6983d-EzFfvJF+o0dFT2ecRkAORoR6N8s\"",
-		"mtime": "2026-11-29T18:10:26.603Z",
-		"size": 432189,
-		"path": "../assets/index-DUlY-hhV.js"
-	},
-	"/assets/styles-DrAZbkR9.css": {
+	"/assets/styles-DHFlRYfs.css": {
 		"type": "text/css; charset=utf-8",
-		"etag": "\"7bec-Kg+vMwVGo+Pm6GBo1AaYrR+nwNI\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
-		"size": 31724,
-		"path": "../assets/styles-DrAZbkR9.css"
-	},
-	"/assets/routes-CMACUGHM.js": {
-		"type": "text/javascript; charset=utf-8",
-		"etag": "\"3fd53-uH7qka3uj1QoTy92TJfakhPJCT4\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
-		"size": 261459,
-		"path": "../assets/routes-CMACUGHM.js"
+		"etag": "\"8eaa-D91bdeinFg8mNniTWblwRHrsjyM\"",
+		"mtime": "2026-11-30T07:07:51.800Z",
+		"size": 36522,
+		"path": "../assets/styles-DHFlRYfs.css"
 	},
 	"/__grok/install/styles.css": {
 		"type": "text/css; charset=utf-8",
 		"etag": "\"1a3d-VUsWOMAheo1/P30EqU5qaIkyvIQ\"",
-		"mtime": "2026-11-29T18:10:27.199Z",
+		"mtime": "2026-11-30T07:07:52.496Z",
 		"size": 6717,
 		"path": "../__grok/install/styles.css"
+	},
+	"/downloads/Spefi.dmg": {
+		"type": "application/octet-stream",
+		"etag": "\"4aeb9-MMEYHgIdTvH2nqiIdec98tcwrAI\"",
+		"mtime": "2026-11-30T07:07:52.500Z",
+		"size": 306873,
+		"path": "../downloads/Spefi.dmg"
 	},
 	"/__grok/install/assets/homescreen/glass-puzzle.svg": {
 		"type": "image/svg+xml",
 		"etag": "\"713-AP2wG8KChAGjse1Fn+f/+vDN+sQ\"",
-		"mtime": "2026-11-29T18:10:27.199Z",
+		"mtime": "2026-11-30T07:07:52.500Z",
 		"size": 1811,
 		"path": "../__grok/install/assets/homescreen/glass-puzzle.svg"
 	},
 	"/__grok/install/assets/homescreen/glass-share.svg": {
 		"type": "image/svg+xml",
 		"etag": "\"954-jb3ATcKjqgMOYrA/4w1v21j0Jvg\"",
-		"mtime": "2026-11-29T18:10:27.203Z",
+		"mtime": "2026-11-30T07:07:52.500Z",
 		"size": 2388,
 		"path": "../__grok/install/assets/homescreen/glass-share.svg"
 	},
 	"/__grok/install/assets/homescreen/logo-grok.svg": {
 		"type": "image/svg+xml",
 		"etag": "\"423-5mXO+yh9KW40jM3to5JlWPhxNK8\"",
-		"mtime": "2026-11-29T18:10:27.203Z",
+		"mtime": "2026-11-30T07:07:52.500Z",
 		"size": 1059,
 		"path": "../__grok/install/assets/homescreen/logo-grok.svg"
 	},
 	"/__grok/install/assets/homescreen/ob-ipad.png": {
 		"type": "image/png",
 		"etag": "\"18dd3-wlRwrpmBImStuiu+4poVz7ANin4\"",
-		"mtime": "2026-11-29T18:10:27.203Z",
+		"mtime": "2026-11-30T07:07:52.500Z",
 		"size": 101843,
 		"path": "../__grok/install/assets/homescreen/ob-ipad.png"
 	},
 	"/__grok/install/assets/homescreen/ob-phone.png": {
 		"type": "image/png",
 		"etag": "\"194bc-oZradWHIHO68q2glHU0Gk5ttpWA\"",
-		"mtime": "2026-11-29T18:10:27.203Z",
+		"mtime": "2026-11-30T07:07:52.500Z",
 		"size": 103612,
 		"path": "../__grok/install/assets/homescreen/ob-phone.png"
 	},
 	"/__grok/install/assets/homescreen/plus.svg": {
 		"type": "image/svg+xml",
 		"etag": "\"961-sSBPunx/13vbMNAlPxb7UeO3l3A\"",
-		"mtime": "2026-11-29T18:10:27.203Z",
+		"mtime": "2026-11-30T07:07:52.500Z",
 		"size": 2401,
 		"path": "../__grok/install/assets/homescreen/plus.svg"
 	},
-	"/assets/conduit-engine-Bh0RygAB.js": {
+	"/assets/conduit-engine-C5674lJC.js": {
 		"type": "text/javascript; charset=utf-8",
-		"etag": "\"86b57-+VPgNnkO/6V1HMtihU/ti67GqiM\"",
-		"mtime": "2026-11-29T18:10:26.607Z",
-		"size": 551767,
-		"path": "../assets/conduit-engine-Bh0RygAB.js"
-	},
-	"/downloads/Spefi.dmg": {
-		"type": "application/octet-stream",
-		"etag": "\"bac05-Ez7MBZ87V3sGUnwBF4A49BsdCcE\"",
-		"mtime": "2026-11-29T18:10:27.199Z",
-		"size": 764933,
-		"path": "../downloads/Spefi.dmg"
+		"etag": "\"86c5c-Ru9A/zDoCEb76irMo6LN29Z4tNU\"",
+		"mtime": "2026-11-30T07:07:51.800Z",
+		"size": 552028,
+		"path": "../assets/conduit-engine-C5674lJC.js"
 	},
 	"/downloads/Spefi.apk": {
 		"type": "application/vnd.android.package-archive",
-		"etag": "\"5a9061-DEf5DF3aNYlkqU5uHRUlV6V7ktM\"",
-		"mtime": "2026-11-29T18:10:27.199Z",
-		"size": 5935201,
+		"etag": "\"6a3a60-GZQsl537haoyo+VvnxmtMxlXiwc\"",
+		"mtime": "2026-11-30T07:07:52.504Z",
+		"size": 6961760,
 		"path": "../downloads/Spefi.apk"
 	}
 };
