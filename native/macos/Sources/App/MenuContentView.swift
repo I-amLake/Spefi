@@ -292,16 +292,38 @@ private struct Emblem: View {
         ZStack {
             RoundedRectangle(cornerRadius: 7)
                 .fill(Color(red: 0.08, green: 0.09, blue: 0.12))
-            Capsule()
-                .fill(Color(red: 0.15, green: 0.17, blue: 0.22))
-                .frame(width: 18, height: 7)
-            HStack(spacing: 2) {
-                Capsule().fill(Color(red: 0.961, green: 0.620, blue: 0.043)).frame(width: 6, height: 3)
-                Capsule().fill(Color(red: 0.220, green: 0.741, blue: 0.973)).frame(width: 6, height: 3)
+            ZStack {
+                MarkShape(curves: orangeCurves)
+                    .fill(Color(red: 238.0 / 255, green: 143.0 / 255, blue: 16.0 / 255))
+                MarkShape(curves: blueCurves)
+                    .fill(Color(red: 62.0 / 255, green: 180.0 / 255, blue: 247.0 / 255))
             }
+            .padding(2)
         }
         .frame(width: 28, height: 28)
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.12), lineWidth: 1))
+    }
+}
+
+private struct MarkShape: Shape {
+    var curves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard let first = curves.first else { return path }
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width / 108, y: rect.minY + y * rect.height / 108)
+        }
+        path.move(to: point(first.0, first.1))
+        for curve in curves {
+            path.addCurve(
+                to: point(curve.6, curve.7),
+                control1: point(curve.2, curve.3),
+                control2: point(curve.4, curve.5)
+            )
+        }
+        path.closeSubpath()
+        return path
     }
 }
 

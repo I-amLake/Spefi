@@ -35,7 +35,7 @@ enum MenuMark {
 }
 
 
-private let orangeCurves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+let orangeCurves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
     (29.930, 20.903, 31.615, 20.754, 33.554, 20.967, 35.171, 21.473),
     (35.171, 21.473, 36.787, 21.978, 38.236, 22.888, 39.628, 23.934),
     (39.628, 23.934, 41.021, 24.980, 42.245, 26.469, 43.525, 27.749),
@@ -70,7 +70,7 @@ private let orangeCurves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat
     (25.059, 22.367, 26.550, 21.580, 28.244, 21.052, 29.930, 20.903),
 ]
 
-private let blueCurves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+let blueCurves: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
     (90.268, 26.433, 90.949, 26.696, 90.336, 30.195, 90.349, 32.097),
     (90.349, 32.097, 90.363, 33.999, 90.349, 35.927, 90.349, 37.842),
     (90.349, 37.842, 90.349, 39.757, 90.349, 41.673, 90.349, 43.588),
