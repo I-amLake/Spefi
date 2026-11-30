@@ -125,6 +125,16 @@ class TetherService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_USB_ACCESSORY_ATTACHED) {
+            ensureCore()
+            if (accessoryHealthy()) {
+                Log.i(TAG, "USB re-attach ignored; accessory pipe is already open")
+                return START_STICKY
+            }
+            val accessory = accessoryExtra(intent)
+            if (accessory != null) openAccessory(accessory) else claimAttached()
+            return START_STICKY
+        }
         ensureCore()
         if (intent?.getBooleanExtra(EXTRA_ADB, false) == true) startAdbRelay()
         val accessory = accessoryExtra(intent)
@@ -203,6 +213,12 @@ class TetherService : Service() {
         relay = server
         server.start()
         publish { it.copy(detail = "ADB fallback listening on 127.0.0.1:${Protocol.PORT}") }
+    }
+
+    private fun accessoryHealthy(): Boolean {
+        synchronized(usbGate) {
+            return accessoryPfd != null && accessoryThread?.isAlive == true
+        }
     }
 
     private fun claimAttached() {
@@ -387,6 +403,7 @@ class TetherService : Service() {
 
     companion object {
         const val ACTION_STOP = "dev.spefi.tether.STOP"
+        const val ACTION_USB_ACCESSORY_ATTACHED = "dev.spefi.tether.USB_ACCESSORY_ATTACHED"
         const val EXTRA_ADB = "dev.spefi.tether.ADB"
         private const val CHANNEL = "spefi"
         private const val NOTIF_ID = 7

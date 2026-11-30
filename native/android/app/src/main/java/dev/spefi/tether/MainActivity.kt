@@ -120,13 +120,6 @@ class MainActivity : AppCompatActivity() {
             openBackgroundSettings(!isBackgroundAllowed())
         }
         syncBackgroundSwitch()
-        handleUsb(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleUsb(intent)
     }
 
     override fun onResume() {
@@ -172,11 +165,6 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         super.onStop()
-    }
-
-    private fun handleUsb(intent: Intent?) {
-        val accessory = TetherService.accessoryExtra(intent) ?: return
-        startTether(accessory)
     }
 
     private fun toggle() {
