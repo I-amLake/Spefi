@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ensureSmooth, prefersReducedMotion } from "./smooth";
+import { themeVars } from "./theme";
 
 const STAGES = [
   { kicker: "01", label: "PLUG IN", mbps: 0, density: 0 },
@@ -77,9 +78,9 @@ function poseAt(progress: number): Pose {
 function UsbMark() {
   return (
     <svg viewBox="0 0 54 22" className="mx-2 inline-block h-[0.62em] w-[1.5em] align-[-0.08em]" aria-hidden="true">
-      <rect x="1" y="1" width="52" height="20" rx="10" fill="#141922" stroke="rgba(240,244,250,0.28)" />
-      <rect x="8" y="7" width="16" height="8" rx="4" fill="#F59E0B" />
-      <rect x="30" y="7" width="16" height="8" rx="4" fill="#38BDF8" />
+      <rect x="1" y="1" width="52" height="20" rx="10" fill="var(--color-well)" stroke="var(--border-strong)" />
+      <rect x="8" y="7" width="16" height="8" rx="4" fill="var(--copper)" />
+      <rect x="30" y="7" width="16" height="8" rx="4" fill="var(--sapphire)" />
     </svg>
   );
 }
@@ -168,40 +169,41 @@ export function HeroStage() {
         plug += vel;
       }
       ctx.clearRect(0, 0, w, h);
+      const colors = themeVars();
       const y = h * 0.58;
       const left = 36;
       const right = w - 36;
-      ctx.fillStyle = "#10151d";
+      ctx.fillStyle = colors.panel;
       round(ctx, left - 18, y - 34, 28, 68, 8);
       ctx.fill();
-      ctx.strokeStyle = "rgba(240,244,250,0.16)";
+      ctx.strokeStyle = colors.line;
       ctx.stroke();
-      ctx.fillStyle = "#10151d";
+      ctx.fillStyle = colors.panel;
       round(ctx, right - 10, y - 40, 26, 80, 6);
       ctx.fill();
       ctx.stroke();
 
       const head = left + 16 + plug * (right - left - 42);
-      ctx.strokeStyle = "#1c2430";
+      ctx.strokeStyle = colors.well;
       ctx.lineWidth = 14;
       ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(left + 8, y);
       ctx.lineTo(head, y);
       ctx.stroke();
-      ctx.strokeStyle = "#F59E0B";
+      ctx.strokeStyle = colors.copper;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(left + 8, y - 3);
       ctx.lineTo(head - 8, y - 3);
       ctx.stroke();
-      ctx.strokeStyle = "#38BDF8";
+      ctx.strokeStyle = colors.sapphire;
       ctx.beginPath();
       ctx.moveTo(left + 8, y + 3);
       ctx.lineTo(head - 8, y + 3);
       ctx.stroke();
 
-      ctx.fillStyle = "#252c38";
+      ctx.fillStyle = colors.well;
       round(ctx, head - 10, y - 12, 22, 24, 8);
       ctx.fill();
 
@@ -213,14 +215,14 @@ export function HeroStage() {
           packet.t += 0.004 + density * 0.012;
           if (packet.t > 1) packet.t -= 1;
           const x = left + 12 + packet.t * (head - left - 24);
-          ctx.fillStyle = packet.amber ? "#FBBF24" : "#7DD3FC";
+          ctx.fillStyle = packet.amber ? colors.copperCore : colors.sapphireCore;
           ctx.beginPath();
           ctx.arc(x, y + (packet.amber ? -3 : 3), 2.2, 0, Math.PI * 2);
           ctx.fill();
         }
       }
 
-      ctx.fillStyle = "#5b6475";
+      ctx.fillStyle = colors.dim;
       ctx.font = "11px JetBrains Mono, ui-monospace, monospace";
       ctx.fillText("ANDROID", left - 18, y - 46);
       ctx.fillText("MACBOOK", right - 54, y - 52);
@@ -278,7 +280,7 @@ export function HeroStage() {
         if (index === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
-      ctx.strokeStyle = "#38BDF8";
+      ctx.strokeStyle = themeVars().sapphire;
       ctx.lineWidth = 1.5;
       ctx.stroke();
       raf = requestAnimationFrame(draw);
@@ -354,7 +356,7 @@ export function HeroStage() {
                   style={{ left: 5, width: "calc(75% + 6px)" }}
                   aria-hidden="true"
                 >
-                  <div className="absolute inset-0" style={{ background: "rgba(240,244,250,0.2)" }} />
+                  <div className="absolute inset-0" style={{ background: "var(--border-strong)" }} />
                   <div
                     className="absolute -top-px h-0.5 bg-copper"
                     style={{
@@ -371,8 +373,8 @@ export function HeroStage() {
                         <span
                           className="absolute left-0 top-2 z-10 size-2.5 rounded-full border transition-colors duration-500"
                           style={{
-                            borderColor: active ? "#F59E0B" : "rgba(240,244,250,0.28)",
-                            background: active ? "#F59E0B" : "#06080D",
+                            borderColor: active ? "var(--copper)" : "var(--border-strong)",
+                            background: active ? "var(--copper)" : "var(--bg-void)",
                           }}
                         />
                         <span className="stamp block">{item.kicker}</span>
@@ -396,7 +398,7 @@ export function HeroStage() {
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {["WI-FI: OFF", "ADB: OFF", "BUFFER: 32 KB"].map((chip) => (
-                    <span key={chip} className="rounded-full border px-2 py-1 font-mono text-[10px] text-steel" style={{ borderColor: "rgba(240,244,250,0.14)" }}>
+                    <span key={chip} className="rounded-full border px-2 py-1 font-mono text-[10px] text-steel" style={{ borderColor: "var(--border-default)" }}>
                       {chip}
                     </span>
                   ))}
@@ -438,8 +440,21 @@ function Mosaic() {
     function paint(pixel: number) {
       const w = Math.max(1, canvas.clientWidth);
       const h = Math.max(1, canvas.clientHeight);
+      const colors = themeVars();
       if (pixel <= 2) {
         const g = ctx.createLinearGradient(0, 0, w, h);
+        if (colors.light) {
+          g.addColorStop(0, "#e7e3da");
+          g.addColorStop(0.55, "#f2efe9");
+          g.addColorStop(1, "#e8e4dc");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, w, h);
+          ctx.fillStyle = "rgba(200,118,10,0.08)";
+          ctx.fillRect(w * 0.12, h * 0.22, w * 0.28, 2);
+          ctx.fillStyle = "rgba(14,116,144,0.08)";
+          ctx.fillRect(w * 0.48, h * 0.58, w * 0.26, 2);
+          return;
+        }
         g.addColorStop(0, "#070a10");
         g.addColorStop(0.55, "#0a1016");
         g.addColorStop(1, "#101820");
@@ -456,8 +471,13 @@ function Mosaic() {
         for (let x = 0; x < w; x += size) {
           const nx = x / w;
           const ny = y / h;
-          const v = 8 + ny * 10 + nx * 6;
-          ctx.fillStyle = `rgb(${v} ${v + 2} ${v + 8})`;
+          if (colors.light) {
+            const v = 236 - ny * 10 - nx * 6;
+            ctx.fillStyle = `rgb(${v} ${v - 3} ${v - 10})`;
+          } else {
+            const v = 8 + ny * 10 + nx * 6;
+            ctx.fillStyle = `rgb(${v} ${v + 2} ${v + 8})`;
+          }
           ctx.fillRect(x, y, size + 0.5, size + 0.5);
         }
       }
@@ -469,12 +489,15 @@ function Mosaic() {
       paint(pixel);
       if (t < 1) raf = requestAnimationFrame(tick);
     }
+    const onTheme = () => paint(1);
     resize();
     window.addEventListener("resize", resize);
+    window.addEventListener("spefi-theme", onTheme);
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
+      window.removeEventListener("spefi-theme", onTheme);
     };
   }, []);
   return <canvas ref={ref} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />;

@@ -3,6 +3,8 @@ import { useState } from "react";
 import { motion } from "motion/react";
 import { EngineeringGuide } from "@/components/spefi/engineering-guide";
 import { Mark } from "@/components/spefi/mark";
+import { DownloadMenu } from "@/components/spefi/download-menu";
+import { ThemeToggle } from "@/components/spefi/theme-toggle";
 
 export const Route = createFileRoute("/github")({
   component: GithubPage,
@@ -31,7 +33,7 @@ function GithubPage() {
 
   return (
     <div className="min-h-screen bg-void text-ink">
-      <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+      <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
           <a href="/" className="flex min-h-11 items-center gap-2 font-display text-lg tracking-tight text-ink">
             <Mark />
@@ -39,13 +41,17 @@ function GithubPage() {
           </a>
           <span className="text-dim">/</span>
           <span className="text-sm text-steel">GitHub</span>
+          <div className="ml-auto flex items-center gap-2">
+            <DownloadMenu />
+            <ThemeToggle />
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-24 pt-28 sm:px-6">
         <p className="stamp">Repository</p>
         <h1 className="display mt-4 max-w-4xl text-5xl text-ink sm:text-7xl">
-          <a href={REPO} target="_blank" rel="noopener noreferrer" className="hover:text-white">
+          <a href={REPO} target="_blank" rel="noopener noreferrer" className="hover:text-copper">
             I-amLake/Spefi
           </a>
         </h1>
@@ -81,7 +87,7 @@ function GithubPage() {
           <p className="mt-4 max-w-2xl text-sm leading-relaxed text-steel sm:text-base">
             A free Apple ID can ship the menu-bar app tonight. A paid team is only for the sandboxed packet-tunnel extension, which is source-only and not the default build.
           </p>
-          <div className="mt-5 inline-flex rounded-full border p-1" style={{ borderColor: "rgba(240,244,250,0.14)" }}>
+          <div className="mt-5 inline-flex rounded-full border p-1" style={{ borderColor: "var(--border-default)" }}>
             <TrackButton active={track === "adhoc"} onClick={() => setTrack("adhoc")}>Free ad-hoc</TrackButton>
             <TrackButton active={track === "paid"} onClick={() => setTrack("paid")}>Paid team</TrackButton>
           </div>
@@ -93,7 +99,7 @@ function GithubPage() {
           <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">Three things that block the cable.</h2>
           <div className="mt-6 grid gap-3 lg:grid-cols-3">
             {NOTES.map((note) => (
-              <article key={note.title} className="rounded-card border bg-panel p-5" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+              <article key={note.title} className="rounded-card border bg-panel p-5" style={{ borderColor: "var(--border-subtle)" }}>
                 <h3 className="text-sm text-ink">{note.title}</h3>
                 <p className="mt-3 text-sm leading-relaxed text-steel">{note.body}</p>
               </article>
@@ -103,7 +109,7 @@ function GithubPage() {
       </main>
 
       <footer className="px-4 pb-10 sm:px-6">
-        <div className="mx-auto flex max-w-6xl items-center justify-between border-t py-6" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+        <div className="mx-auto flex max-w-6xl items-center justify-between border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
           <a href="/" className="text-sm text-steel">← Spefi</a>
           <p className="text-sm text-dim">
             © 2026{" "}
@@ -157,7 +163,7 @@ function Paid() {
 function CopyBlock({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="mt-4 flex items-start justify-between gap-3 rounded-inner border bg-void px-3 py-3 font-mono text-xs text-ink" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+    <div className="mt-4 flex items-start justify-between gap-3 rounded-inner border bg-well px-3 py-3 font-mono text-xs text-ink" style={{ borderColor: "var(--border-subtle)" }}>
       <pre className="whitespace-pre-wrap">{text}</pre>
       <button
         type="button"

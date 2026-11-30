@@ -140,6 +140,16 @@ export function mountConduit(
   function frame() {
     if (!running) return;
     if (visible && !document.hidden) {
+      const light = document.documentElement.dataset.theme === "light";
+      renderer.setClearColor(light ? 0xf2efe9 : 0x06080d, 1);
+      if (scene.fog) scene.fog.color.set(light ? 0xf2efe9 : 0x06080d);
+      const shieldMat = shield.material as THREE.MeshStandardMaterial;
+      shieldMat.color.set(light ? 0xd5cfc3 : 0x1a212c);
+      shieldMat.opacity = light ? 0.38 : 0.22;
+      if (laneMat.blending !== (light ? THREE.NormalBlending : THREE.AdditiveBlending)) {
+        laneMat.blending = light ? THREE.NormalBlending : THREE.AdditiveBlending;
+        laneMat.needsUpdate = true;
+      }
       const time = (performance.now() - startedAt) / 1000;
       laneMat.uniforms.uTime.value = time;
       const t = reduced ? (0.42 + Math.sin(time * 0.15) * 0.04) : progress;

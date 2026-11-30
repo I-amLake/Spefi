@@ -1,6 +1,8 @@
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
 import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
+import { THEME_BOOT } from "@/components/spefi/theme";
+import { ThemeBoot } from "@/components/spefi/theme-toggle";
 import appCss from "../styles.css?url";
 
 const APP_NAME = "Spefi";
@@ -28,9 +30,11 @@ export const Route = createRootRoute({
   component: () => (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
         <HeadContent />
       </head>
       <body>
+        <ThemeBoot />
         <PreviewHostBridge />
         <AuthProvider>
           <Outlet />

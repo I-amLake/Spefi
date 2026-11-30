@@ -76,8 +76,7 @@ export function ConduitChapter() {
       <div ref={stageRef} className="conduit-stage">
         <canvas ref={canvasRef} className="absolute inset-0" />
         <div
-          className="pointer-events-none absolute inset-0"
-          style={{ background: "linear-gradient(90deg, rgba(6,8,13,0.82) 0%, rgba(6,8,13,0.28) 42%, rgba(6,8,13,0) 68%)" }}
+          className="conduit-fade pointer-events-none absolute inset-0"
         />
         <div className="relative flex h-full items-center px-5 sm:px-10 lg:px-16">
           <div className="relative h-[24rem] w-full max-w-xl sm:h-[28rem]">
@@ -90,7 +89,7 @@ export function ConduitChapter() {
             ))}
             <div className={`absolute inset-0 grid grid-cols-2 content-center gap-3 ${band === 3 ? "beat on" : "beat"}`}>
               {METRICS.map((metric) => (
-                <article key={metric.value} className="glass pointer-events-auto rounded-card border p-3 sm:p-4" style={{ borderColor: "rgba(240,244,250,0.12)" }}>
+                <article key={metric.value} className="glass pointer-events-auto rounded-card border p-3 sm:p-4" style={{ borderColor: "var(--border-default)" }}>
                   <p className="tabular font-mono text-lg text-ink sm:text-2xl">{metric.value}</p>
                   <p className="mt-2 text-xs leading-relaxed text-steel sm:text-sm">{metric.note}</p>
                 </article>
@@ -106,8 +105,8 @@ export function ConduitChapter() {
 function Schematic({ on }: { on: boolean }) {
   return (
     <svg className={on ? "schematic on h-10 w-28" : "schematic h-10 w-28"} viewBox="0 0 120 36" aria-hidden="true">
-      <path d="M2 18 H118" fill="none" stroke="#F59E0B" strokeWidth="1.5" />
-      <path d="M2 26 H80" fill="none" stroke="#38BDF8" strokeWidth="1.5" />
+      <path d="M2 18 H118" fill="none" stroke="var(--copper)" strokeWidth="1.5" />
+      <path d="M2 26 H80" fill="none" stroke="var(--sapphire)" strokeWidth="1.5" />
     </svg>
   );
 }

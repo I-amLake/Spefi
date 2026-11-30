@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
+import { themeVars } from "./theme";
 
 const HANDSHAKE = [
   { name: "IOKit match", ms: 12 },
@@ -72,9 +73,10 @@ export function Lab() {
       const s = sim.current;
       const legacy = s.wifi && s.awake;
       const live = s.aoa || s.dev;
-      lane(ctx, 28, w, legacy, dots, "legacy", "#EF4444", "#5B6475");
-      lane(ctx, 78, w, live, dots, "spefi", "#38BDF8", "#F59E0B");
-      ctx.fillStyle = "#96A0B3";
+      const colors = themeVars();
+      lane(ctx, 28, w, legacy, dots, "legacy", colors.drop, colors.dim);
+      lane(ctx, 78, w, live, dots, "spefi", colors.sapphire, colors.copper);
+      ctx.fillStyle = colors.steel;
       ctx.font = "12px JetBrains Mono, ui-monospace, monospace";
       ctx.fillText(legacy ? "LEGACY SOCKS  ·  LINKED" : "LEGACY SOCKS  ·  0 Mbps  ·  DROPPED", 12, 18);
       ctx.fillText(live ? `SPEFI  ·  ${s.aoa ? "AOA" : "ADB"}  ·  312 Mbps` : "SPEFI  ·  ADB BLOCKED", 12, 68);
@@ -90,7 +92,7 @@ export function Lab() {
       a: string,
       b: string,
     ) {
-      context.strokeStyle = "rgba(240,244,250,0.12)";
+      context.strokeStyle = themeVars().line;
       context.lineWidth = 1.5;
       context.beginPath();
       context.moveTo(12, y);
@@ -142,7 +144,7 @@ export function Lab() {
             <Switch label="Developer Options" off="OFF" on="ON" checked={dev} onChange={setDev} />
             <Switch label="Transport" off="--adb fallback" on="AOA 2.0 direct" checked={aoa} onChange={setAoa} />
           </div>
-          <div className="mt-5 h-36 rounded-card border bg-well" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+          <div className="mt-5 h-36 rounded-card border bg-well" style={{ borderColor: "var(--border-subtle)" }}>
             <canvas ref={laneRef} className="lane-canvas h-full w-full" />
           </div>
           <p className="mt-3 text-sm text-steel">
@@ -175,7 +177,7 @@ export function Lab() {
           <p className="stamp mt-2 tabular">elapsed {clock} ms</p>
         </div>
 
-        <div className="rounded-card border bg-panel p-4 sm:p-5" style={{ borderColor: "rgba(240,244,250,0.1)" }}>
+        <div className="rounded-card border bg-panel p-4 sm:p-5" style={{ borderColor: "var(--border-subtle)" }}>
           <div className="flex items-center justify-between gap-3">
             <p className="stamp">Connection manifest</p>
             <span className="font-mono text-[10px] tracking-widest text-dim">USB DESCRIPTOR</span>
@@ -195,7 +197,7 @@ export function Lab() {
               </button>
             ))}
           </div>
-          <div className="mt-4 min-h-64 border-t pt-4" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+          <div className="mt-4 min-h-64 border-t pt-4" style={{ borderColor: "var(--border-subtle)" }}>
             {tab === "identity" && <Identity />}
             {tab === "hex" && (
               <div>
@@ -206,7 +208,7 @@ export function Lab() {
                       type="button"
                       onClick={() => setFrame(index)}
                       className={`min-h-11 rounded-full border px-3 font-mono text-[11px] ${frame === index ? "border-copper text-ink" : "text-steel"}`}
-                      style={{ borderColor: frame === index ? "#F59E0B" : "rgba(240,244,250,0.14)" }}
+                      style={{ borderColor: frame === index ? "var(--copper)" : "var(--border-default)" }}
                     >
                       {item.id}
                     </button>
@@ -239,7 +241,7 @@ function Switch({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-card border bg-well px-3 py-2" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+    <div className="flex items-center justify-between gap-3 rounded-card border bg-well px-3 py-2" style={{ borderColor: "var(--border-subtle)" }}>
       <div>
         <p className="text-sm text-ink">{label}</p>
         <p className="font-mono text-[11px] text-dim">{checked ? on : off}</p>
@@ -252,13 +254,13 @@ function Switch({
         onClick={() => onChange(!checked)}
         className="relative h-8 w-14 shrink-0 overflow-hidden rounded-full border"
         style={{
-          borderColor: "rgba(240,244,250,0.16)",
-          background: checked ? "#F4F6FA" : "#0C1017",
+          borderColor: "var(--border-strong)",
+          background: checked ? "var(--color-ink)" : "var(--color-void)",
         }}
       >
         <motion.span
           className="absolute top-0.5 left-0 size-6 rounded-full"
-          animate={{ x: checked ? 26 : 2, backgroundColor: checked ? "#06080D" : "#F59E0B" }}
+          animate={{ x: checked ? 26 : 2, backgroundColor: checked ? "var(--color-void)" : "var(--color-copper)" }}
           transition={spring}
         />
       </button>
@@ -271,13 +273,13 @@ function Identity() {
     ["Manufacturer", "Spefi"],
     ["Description", "USB tether"],
     ["Version", "1.5"],
-    ["URL", "https://spefi.dev"],
+    ["URL", "https://spefi.pages.dev"],
   ];
   return (
     <table className="w-full text-sm">
       <tbody>
         {rows.map(([key, value]) => (
-          <tr key={key} className="border-b" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+          <tr key={key} className="border-b" style={{ borderColor: "var(--border-subtle)" }}>
             <th className="py-2 pr-3 text-left font-normal text-dim">{key}</th>
             <td className="tabular py-2 text-right font-mono text-ink">{value}</td>
           </tr>

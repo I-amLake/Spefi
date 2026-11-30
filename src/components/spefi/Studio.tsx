@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { ConduitChapter } from "./conduit-chapter";
 import { DownloadMenu } from "./download-menu";
+import { ThemeToggle } from "./theme-toggle";
 import { HeroStage } from "./hero-stage";
 import { Lab } from "./lab";
 import { Mark } from "./mark";
@@ -18,7 +19,7 @@ export function Studio() {
 
   return (
     <div className="bg-void text-ink">
-      <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+      <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6">
           <a href="#top" className="flex min-h-11 items-center gap-2 font-display text-lg tracking-tight text-ink">
             <Mark />
@@ -32,6 +33,7 @@ export function Studio() {
           <div className="ml-auto flex items-center gap-2">
             <a className="min-h-11 px-3 text-sm leading-[44px] text-steel" href="/github" target="_blank" rel="noopener noreferrer">GitHub</a>
             <DownloadMenu />
+            <ThemeToggle />
           </div>
         </div>
       </header>
@@ -42,7 +44,7 @@ export function Studio() {
         <SourceStudio />
       </main>
       <footer className="overflow-hidden px-4 pb-8 pt-16 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 border-t py-6" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
           <p className="text-sm text-dim">AOA 2.0 · interface 0 · utun · cellular</p>
           <p className="text-sm text-dim">
             © 2026{" "}

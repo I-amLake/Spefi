@@ -115,7 +115,7 @@ export function SourceStudio() {
         </div>
         <p className="mt-4 max-w-2xl text-sm leading-relaxed text-steel">{spec.blurb}</p>
         <div className="mt-4 grid gap-3 lg:grid-cols-[16rem_1fr]">
-          <ul className="max-h-80 overflow-auto rounded-card border bg-panel lg:max-h-[28rem]" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+          <ul className="max-h-80 overflow-auto rounded-card border bg-panel lg:max-h-[28rem]" style={{ borderColor: "var(--border-subtle)" }}>
             {files.map((file) => (
               <li key={file.path}>
                 <button
@@ -128,7 +128,7 @@ export function SourceStudio() {
               </li>
             ))}
           </ul>
-          <div className="rounded-card border bg-panel p-5 sm:p-6" style={{ borderColor: "rgba(240,244,250,0.08)" }}>
+          <div className="rounded-card border bg-panel p-5 sm:p-6" style={{ borderColor: "var(--border-subtle)" }}>
             <h3 className="font-mono text-xs text-ink">{active ? active.path.split("/").slice(-2).join("/") : ""}</h3>
             <p className="mt-4 max-w-xl text-base leading-relaxed text-steel">
               {active ? NOTES[active.path] ?? "One piece of the two apps." : ""}
