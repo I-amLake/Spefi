@@ -71,4 +71,5 @@ string start
 string stop
 string subtitle
 style Theme.Spefi
+style Theme.Spefi.Trampoline
 xml accessory_filter
