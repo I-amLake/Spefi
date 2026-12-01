@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.85",
+    title: "Menu Bar Panel Resizing",
+    platforms: ["macOS"],
+    concise: [
+      "The panel opens directly below the Spefi icon with rounded corners",
+      "Settings & fallback and the password prompt expand downward, keeping Quit in view without scrolling",
+    ],
+    detailed:
+      "The panel measures its full content each time the layout changes. Its top edge stays six points below the menu bar button as the bottom edge moves to fit the controls. Near the edge of a display, the panel shifts sideways to stay on screen.",
+  },
+  {
     version: "2.8",
     title: "Two-Way Disconnect & In-App Updates",
     platforms: ["macOS", "Android", "Website"],
