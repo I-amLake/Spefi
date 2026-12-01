@@ -1,0 +1,262 @@
+import { useState } from "react";
+import { motion, AnimatePresence } from "motion/react";
+import { playDrawerToggle, playSelectItem } from "@/lib/soundFx";
+
+type Platform = "Website" | "macOS" | "Android";
+
+type Release = {
+  version: string;
+  title: string;
+  platforms: Platform[];
+  concise: string[];
+  detailed: string;
+};
+
+const RELEASES: Release[] = [
+  {
+    version: "2.2",
+    title: "Interactive Update Log & Tactile Sound FX",
+    platforms: ["Website"],
+    concise: [
+      "Added expandable versioned Update Log under Connection Manifest",
+      "Subtle hardware-inspired sound effects on every interactive control",
+    ],
+    detailed:
+      "Built a dynamically resizing Update Log with Website / macOS / Android badges and concise + full technical views. Synced Connection Manifest to v2.2. Added a zero-dependency Web Audio synthesizer with distinct signatures for buttons, switches, drawers, and the Glass Light Toggle.",
+  },
+  {
+    version: "2.1",
+    title: "Silent Charging-Resume Fix & Live Manifest URL",
+    platforms: ["Android", "Website"],
+    concise: [
+      "Stopped Spefi from popping to foreground when charging resumes",
+      "Updated Connection Manifest URL to spefi.pages.dev",
+    ],
+    detailed:
+      "Moved USB_ACCESSORY_ATTACHED off MainActivity onto a task-isolated invisible UsbAccessoryTrampolineActivity (singleInstance, empty taskAffinity, excludeFromRecents, noHistory, translucent zero-animation theme). It forwards the intent silently to TetherService, which now ignores duplicate attaches on a healthy pipe.",
+  },
+  {
+    version: "2.0",
+    title: "Glass Light Toggle & Warm Low-Glare Light Mode",
+    platforms: ["Website"],
+    concise: [
+      "Draggable Glass Light Toggle in the top-right navbar",
+      "Warm stone/paper Light Mode across / and /github",
+    ],
+    detailed:
+      "Edge-lit translucent glass pill with orbiting rim refraction, real pointer drag physics, and pixel-grid moon-to-sun morph. Zero-glare #F2EFE9 / #FAF8F4 light palette with flicker-free localStorage persistence.",
+  },
+  {
+    version: "1.9",
+    title: "Consumer Website Overhaul & /github Deep-Dive",
+    platforms: ["Website"],
+    concise: [
+      "Singular Download picker serving real .apk and .dmg",
+      "Moved deep architecture docs to /github",
+    ],
+    detailed:
+      "Wired public/downloads/Spefi.apk and Spefi.dmg into the top-right Download dropdown. Tightened consumer copy, removed clutter, and built the dedicated technical companion route.",
+  },
+  {
+    version: "1.8",
+    title: "Release-Signed APK & Compressed DMG Installers",
+    platforms: ["Android", "macOS"],
+    concise: [
+      "Production-ready Spefi.apk and drag-to-Applications Spefi.dmg",
+    ],
+    detailed:
+      "Worked around AGP 9.6 lintVitalAnalyzeRelease crash. Built a zipaligned, dedicated-keystore signed release APK and a compressed UDZO Spefi.dmg.",
+  },
+  {
+    version: "1.7",
+    title: "Android UI Contrast & Icon Overhaul",
+    platforms: ["Android"],
+    concise: [
+      "Fixed ivory-on-ivory button contrast",
+      "Thicker type, larger header logo, 1.45x launcher icon",
+    ],
+    detailed:
+      "Active Start/Stop button now uses #171C24 dark fill with ivory text. Enlarged in-app header logo (46dp box / 34dp mark) and scaled launcher foreground and monochrome icons by 1.45x.",
+  },
+  {
+    version: "1.6",
+    title: "Sub-2s Auto-Recovery & USB Timeout Resilience",
+    platforms: ["macOS"],
+    concise: [
+      "Silent recovery from pipe stall and transaction timeout",
+      "Reconnect dropped from ~13s to ~2s",
+    ],
+    detailed:
+      "Patched aoa.c so kIOUSBPipeStalled and kIOUSBTransactionTimeout recover via ClearPipeStallBothEnds. main.swift now triggers immediate USB re-enumeration on linkDead instead of retrying hello() on a dead pipe.",
+  },
+  {
+    version: "1.5",
+    title: "One-Click Restart Tether",
+    platforms: ["macOS"],
+    concise: [
+      "Restart Tether button in the menu bar refreshes the USB link without unplugging",
+    ],
+    detailed:
+      "Wired spefi_aoa_reset() / USBDeviceReEnumerate into spefi-tun and the menu bar popover so a stuck accessory pipe can be renegotiated in one click.",
+  },
+  {
+    version: "1.4",
+    title: "2 MB Tunnel Buffers & Per-Flow Stall Eviction",
+    platforms: ["macOS"],
+    concise: [
+      "Eliminated tunnel-wide freezes under heavy 5G loads",
+    ],
+    detailed:
+      "Enlarged utun socket buffers to 2 MB with ENOBUFS/EAGAIN retries. Removed the global buffersTooFull() deadlock in NatEngine.swift. Added per-flow stall eviction (15s / 2 MB) so one stuck socket cannot freeze the link.",
+  },
+  {
+    version: "1.3",
+    title: "12 KB USB Framing & Cellular Socket Pinning",
+    platforms: ["Android"],
+    concise: [
+      "Fixed drop: linkDead under 20–88 concurrent flows",
+    ],
+    detailed:
+      "32 KB TCP reads were overflowing Android/ColorOS’s 16 KB f_accessory bulk ceiling. Capped reads to 12 KB framed chunks, pinned sockets to TRANSPORT_CELLULAR, and reset stale sockets on a fresh HELLO.",
+  },
+  {
+    version: "1.2",
+    title: "Zero-Prompt Built-In Password Locker",
+    platforms: ["macOS"],
+    concise: [
+      "Replaced Login Keychain double-prompts with an inline locker",
+    ],
+    detailed:
+      "Removed Keychain storage that triggered two padlock prompts on ad-hoc signed rebuilds. One-time sudo -S installs spefi-tun into /Library/PrivilegedHelperTools with a visudo-validated /etc/sudoers.d/spefi rule. This session tags kern.boottime; Forever persists until Forget.",
+  },
+  {
+    version: "1.1",
+    title: "True Wi-Fi Off Safe System Routing",
+    platforms: ["macOS"],
+    concise: [
+      "Promoted utun to macOS primary route so apps stay online with Wi-Fi off",
+    ],
+    detailed:
+      "Routes.swift installs the two /1 routes and sets scutil OverridePrimary for IPv4 and DNS. Native apps treat the USB tether as a first-class interface. Routes and DNS are torn down cleanly on disconnect.",
+  },
+  {
+    version: "1.0",
+    title: "Initial AOA 2.0 Tethering Core",
+    platforms: ["Android", "macOS", "Website"],
+    concise: [
+      "First end-to-end Android-to-macOS USB-C tether over AOA 2.0 with zero ADB or Developer Options",
+    ],
+    detailed:
+      "Built TetherService + RelayServer.kt on Android, aoa.c (IOKit bulk) + NatEngine + spefi-tun on macOS, and the initial dark hardware-instrument showcase site. Phone re-enumerates as 18d1:2d00; only bulk interface 0 is claimed.",
+  },
+];
+
+const badge: Record<Platform, { color: string; background: string }> = {
+  Android: { color: "var(--copper)", background: "color-mix(in srgb, var(--copper) 16%, transparent)" },
+  macOS: { color: "var(--sapphire)", background: "color-mix(in srgb, var(--sapphire) 16%, transparent)" },
+  Website: { color: "var(--live)", background: "color-mix(in srgb, var(--live) 16%, transparent)" },
+};
+
+function Badges({ platforms }: { platforms: Platform[] }) {
+  return (
+    <span className="flex flex-wrap gap-1">
+      {platforms.map((platform) => (
+        <span
+          key={platform}
+          className="rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none"
+          style={badge[platform]}
+        >
+          {platform}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+export function UpdateLog() {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState<Release | null>(RELEASES[0]);
+
+  function toggle() {
+    const next = !open;
+    setOpen(next);
+    playDrawerToggle(next);
+  }
+
+  function pick(release: Release) {
+    setSelected(release);
+    playSelectItem();
+  }
+
+  return (
+    <div className="mt-4 rounded-card border bg-panel" style={{ borderColor: "var(--border-subtle)" }}>
+      <button
+        type="button"
+        onClick={toggle}
+        className="flex w-full items-center justify-between gap-3 px-4 py-3 sm:px-5"
+      >
+        <div className="flex items-center gap-3">
+          <p className="stamp">Update Log</p>
+          <span className="rounded-full border px-2 py-0.5 font-mono text-[10px] tracking-wider text-dim" style={{ borderColor: "var(--border-default)" }}>
+            v{selected?.version ?? "2.2"} · Latest
+          </span>
+        </div>
+        <motion.span animate={{ rotate: open ? 180 : 0 }} transition={{ type: "spring", stiffness: 400, damping: 28 }} className="text-dim">
+          ▾
+        </motion.span>
+      </button>
+
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 320, damping: 32 }}
+            className="overflow-hidden border-t"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <div className="grid gap-1 p-2 sm:grid-cols-[180px_1fr]">
+              <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto pr-1">
+                {RELEASES.map((release) => (
+                  <button
+                    key={release.version}
+                    type="button"
+                    onClick={() => pick(release)}
+                    className={`flex flex-col gap-1 rounded-inner px-2 py-1.5 text-left text-xs transition-colors ${
+                      selected?.version === release.version ? "bg-well text-ink" : "text-steel hover:bg-well/60"
+                    }`}
+                  >
+                    <span>
+                      <span className="font-mono">v{release.version}</span>
+                      <span className="ml-1.5 text-dim">{release.title}</span>
+                    </span>
+                    <Badges platforms={release.platforms} />
+                  </button>
+                ))}
+              </div>
+
+              {selected && (
+                <div className="border-l pl-3" style={{ borderColor: "var(--border-subtle)" }}>
+                  <Badges platforms={selected.platforms} />
+                  <h3 className="mt-2 font-display text-base text-ink">{selected.title}</h3>
+                  <ul className="mt-2 space-y-1 text-sm text-steel">
+                    {selected.concise.map((line) => (
+                      <li key={line} className="flex gap-2">
+                        <span className="mt-1.5 size-1 shrink-0 rounded-full bg-current opacity-40" />
+                        {line}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-3 border-t pt-3 text-xs leading-relaxed text-dim" style={{ borderColor: "var(--border-subtle)" }}>
+                    {selected.detailed}
+                  </p>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

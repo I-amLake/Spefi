@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { themeVars } from "./theme";
+import { UpdateLog } from "./update-log";
+import { playButtonClick, playSwitchToggle } from "@/lib/soundFx";
 
 const HANDSHAKE = [
   { name: "IOKit match", ms: 12 },
@@ -157,7 +159,10 @@ export function Lab() {
           </p>
           <motion.button
             type="button"
-            onClick={runHandshake}
+            onClick={() => {
+              playButtonClick();
+              runHandshake();
+            }}
             whileTap={{ scale: 0.98 }}
             transition={spring}
             className="mt-5 min-h-11 rounded-full bg-ink px-5 text-sm font-semibold text-void"
@@ -177,6 +182,7 @@ export function Lab() {
           <p className="stamp mt-2 tabular">elapsed {clock} ms</p>
         </div>
 
+        <div>
         <div className="rounded-card border bg-panel p-4 sm:p-5" style={{ borderColor: "var(--border-subtle)" }}>
           <div className="flex items-center justify-between gap-3">
             <p className="stamp">Connection manifest</p>
@@ -187,7 +193,10 @@ export function Lab() {
               <button
                 key={item}
                 type="button"
-                onClick={() => setTab(item)}
+                onClick={() => {
+                  playButtonClick();
+                  setTab(item);
+                }}
                 className="relative min-h-11 px-3 font-mono text-xs uppercase"
               >
                 {tab === item && (
@@ -206,7 +215,10 @@ export function Lab() {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setFrame(index)}
+                      onClick={() => {
+                        playButtonClick();
+                        setFrame(index);
+                      }}
                       className={`min-h-11 rounded-full border px-3 font-mono text-[11px] ${frame === index ? "border-copper text-ink" : "text-steel"}`}
                       style={{ borderColor: frame === index ? "var(--copper)" : "var(--border-default)" }}
                     >
@@ -221,6 +233,8 @@ export function Lab() {
             {tab === "routes" && <Routes aoa={aoa} dev={dev} wifi={wifi} awake={awake} />}
             {tab === "open" && <OpenMac />}
           </div>
+        </div>
+        <UpdateLog />
         </div>
       </div>
     </section>
@@ -251,7 +265,10 @@ function Switch({
         role="switch"
         aria-checked={checked}
         aria-label={label}
-        onClick={() => onChange(!checked)}
+        onClick={() => {
+          playSwitchToggle(!checked);
+          onChange(!checked);
+        }}
         className="relative h-8 w-14 shrink-0 overflow-hidden rounded-full border"
         style={{
           borderColor: "var(--border-strong)",
@@ -272,7 +289,7 @@ function Identity() {
   const rows = [
     ["Manufacturer", "Spefi"],
     ["Description", "USB tether"],
-    ["Version", "2.1 (updated)"],
+    ["Version", "2.2"],
     ["URL", "https://spefi.pages.dev"],
   ];
   return (

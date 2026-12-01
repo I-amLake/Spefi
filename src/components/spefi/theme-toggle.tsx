@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { applyTheme, readStoredTheme, type ThemeName } from "./theme";
+import { playGlassThemeToggle, playGlassDragTick } from "@/lib/soundFx";
 
 const TRACK = 60;
 const KNOB = 24;
@@ -209,13 +210,17 @@ export function ThemeToggle() {
         if (!drag.current) return;
         const next = tFromPointer(event);
         if (Math.abs(next - tRef.current) > 0.02) moved.current = true;
+        const crossed = (tRef.current < 0.5 && next >= 0.5) || (tRef.current >= 0.5 && next < 0.5);
+        if (crossed) playGlassDragTick();
         publish(next);
       }}
       onPointerUp={() => {
         if (!drag.current) return;
         drag.current = false;
         fromPointer.current = true;
-        springTo(!moved.current ? (tRef.current >= 0.5 ? 0 : 1) : tRef.current >= 0.5 ? 1 : 0);
+        const dest = !moved.current ? (tRef.current >= 0.5 ? 0 : 1) : tRef.current >= 0.5 ? 1 : 0;
+        springTo(dest);
+        playGlassThemeToggle(dest >= 0.5);
       }}
       onPointerCancel={() => {
         drag.current = false;
@@ -226,7 +231,9 @@ export function ThemeToggle() {
           fromPointer.current = false;
           return;
         }
-        springTo(tRef.current >= 0.5 ? 0 : 1);
+        const dest = tRef.current >= 0.5 ? 0 : 1;
+        springTo(dest);
+        playGlassThemeToggle(dest >= 0.5);
       }}
     >
       <span className="glass-knob" style={{ transform: `translateX(${Math.min(TRAVEL + 1.5, Math.max(-1, t * TRAVEL))}px)` }}>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
+import { playPrimaryPress, playButtonClick } from "@/lib/soundFx";
 
 const OPTIONS = [
   { href: "/downloads/Spefi.dmg", file: "Spefi.dmg", label: "macOS" },
@@ -35,7 +36,10 @@ export function DownloadMenu() {
         type="button"
         aria-expanded={open}
         aria-haspopup="menu"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          playPrimaryPress();
+          setOpen((value) => !value);
+        }}
         className="inline-flex min-h-11 items-center gap-2 rounded-full bg-ink px-4 text-sm font-semibold text-void"
       >
         Download
@@ -49,7 +53,10 @@ export function DownloadMenu() {
               role="menuitem"
               href={item.href}
               download={item.file}
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                playButtonClick();
+                setOpen(false);
+              }}
               initial={reduce ? false : { opacity: 0, y: -16, scale: 0.8 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={reduce ? { duration: 0 } : { ...pop, delay: index * 0.05 }}

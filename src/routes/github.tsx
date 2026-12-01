@@ -1,10 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { EngineeringGuide } from "@/components/spefi/engineering-guide";
 import { Mark } from "@/components/spefi/mark";
 import { DownloadMenu } from "@/components/spefi/download-menu";
 import { ThemeToggle } from "@/components/spefi/theme-toggle";
+import { initSound, isMuted, setMuted, playButtonClick } from "@/lib/soundFx";
 
 export const Route = createFileRoute("/github")({
   component: GithubPage,
@@ -30,6 +31,19 @@ const NOTES = [
 
 function GithubPage() {
   const [track, setTrack] = useState<"adhoc" | "paid">("adhoc");
+  const [muted, setMutedState] = useState(false);
+
+  useEffect(() => {
+    initSound();
+    setMutedState(isMuted());
+  }, []);
+
+  function toggleMute() {
+    const next = !muted;
+    setMuted(next);
+    setMutedState(next);
+    if (!next) playButtonClick();
+  }
 
   return (
     <div className="min-h-screen bg-void text-ink">
@@ -63,7 +77,7 @@ function GithubPage() {
             href={REPO}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-11 items-center rounded-full bg-ink px-5 text-sm font-semibold text-void"
+            onClick={() => playButtonClick()}
           >
             Open on GitHub
           </a>
@@ -110,7 +124,15 @@ function GithubPage() {
 
       <footer className="px-4 pb-10 sm:px-6">
         <div className="mx-auto flex max-w-6xl items-center justify-between border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
-          <a href="/" className="text-sm text-steel">← Spefi</a>
+          <a href="/" className="text-sm text-steel" onClick={() => playButtonClick()}>← Spefi</a>
+          <button
+            type="button"
+            onClick={toggleMute}
+            className="text-sm text-dim hover:text-steel"
+            aria-label={muted ? "Unmute sounds" : "Mute sounds"}
+          >
+            {muted ? "Sound off" : "Sound on"}
+          </button>
           <p className="text-sm text-dim">
             © 2026{" "}
             <a href="https://github.com/I-amLake" target="_blank" rel="noopener noreferrer" className="text-steel">
@@ -126,7 +148,7 @@ function GithubPage() {
 
 function TrackButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
   return (
-    <button type="button" onClick={onClick} className={`relative min-h-11 rounded-full px-4 text-sm ${active ? "text-void" : "text-steel"}`}>
+    <button type="button" onClick={() => { playButtonClick(); onClick(); }} className={`relative min-h-11 rounded-full px-4 text-sm ${active ? "text-void" : "text-steel"}`}>
       {active && <motion.span layoutId="gh-track" className="absolute inset-0 rounded-full bg-ink" transition={spring} />}
       <span className="relative">{children}</span>
     </button>
@@ -169,6 +191,7 @@ function CopyBlock({ text }: { text: string }) {
         type="button"
         className="shrink-0 text-sapphire"
         onClick={() => {
+          playButtonClick();
           void navigator.clipboard.writeText(text).then(() => {
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1000);

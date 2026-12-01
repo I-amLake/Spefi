@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { sourceFiles, type SourceFile } from "@/lib/spefi-files";
+import { playButtonClick, playSelectItem } from "@/lib/soundFx";
 
 const spring = { type: "spring" as const, stiffness: 360, damping: 30, mass: 0.8 };
 
@@ -105,7 +106,10 @@ export function SourceStudio() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setGroup(item.id)}
+              onClick={() => {
+                playButtonClick();
+                setGroup(item.id);
+              }}
               className="relative min-h-11 px-3 font-mono text-xs"
             >
               {group === item.id && <motion.span layoutId="file-group" className="absolute inset-0 rounded-inner bg-well" transition={spring} />}
@@ -120,7 +124,10 @@ export function SourceStudio() {
               <li key={file.path}>
                 <button
                   type="button"
-                  onClick={() => setSelected(file.path)}
+                  onClick={() => {
+                    playSelectItem();
+                    setSelected(file.path);
+                  }}
                   className={`w-full px-3 py-2 text-left font-mono text-[11px] ${active?.path === file.path ? "bg-well text-copper" : "text-steel"}`}
                 >
                   {file.path.split("/").slice(-2).join("/")}
