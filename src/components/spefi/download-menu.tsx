@@ -66,6 +66,9 @@ export function DownloadMenu() {
               <span className="font-mono text-[10px] font-medium text-void/70">{item.file}</span>
             </motion.a>
           ))}
+          <p className="max-w-[18rem] px-3 pt-1 text-[10px] leading-snug text-steel">
+            Self-signed open-source APK (not on Google Play). If Play Protect shows a warning, tap More details, then Install anyway.
+          </p>
         </div>
       )}
     </div>

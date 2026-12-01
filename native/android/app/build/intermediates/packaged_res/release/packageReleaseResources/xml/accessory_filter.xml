@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- These three strings must match SPEFI_AOA_* in aoa.h and AoaIdentity.kt. -->
-    <usb-accessory manufacturer="Spefi" model="Tether" version="1" />
-</resources>

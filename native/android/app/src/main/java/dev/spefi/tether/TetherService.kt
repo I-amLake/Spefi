@@ -41,6 +41,7 @@ class TetherService : Service() {
 
     @Volatile private var snapshot = Snapshot()
     @Volatile private var remoteStopping = false
+    @Volatile private var started = false
     @Volatile private var activeSession: RelayServer? = null
 
     private var relay: RelayServer? = null
@@ -150,6 +151,7 @@ class TetherService : Service() {
     private fun ensureCore() {
         if (started) return
         started = true
+        remoteStopping = false
         promoteToForeground("Starting cellular relay")
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spefi:tether").apply {
@@ -213,7 +215,7 @@ class TetherService : Service() {
             onLinkClosed = { noteLinkClosed() },
         )
         relay = server
-        server.start()
+        server.startAdbFallback()
         publish { it.copy(detail = "ADB fallback listening on 127.0.0.1:${Protocol.PORT}") }
     }
 

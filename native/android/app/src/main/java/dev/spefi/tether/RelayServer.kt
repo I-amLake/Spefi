@@ -33,7 +33,7 @@ class RelayServer(
 
     fun metrics(): Pair<Long, Long> = cellRxBytes.get() to usbTxBytes.get()
 
-    fun start() {
+    fun startAdbFallback() {
         if (!running.compareAndSet(false, true)) return
         val ss = ServerSocket()
         ss.reuseAddress = true

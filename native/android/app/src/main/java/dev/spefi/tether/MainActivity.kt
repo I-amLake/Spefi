@@ -321,15 +321,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (!ignoringDoze) {
-            val intent = Intent(
-                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:$packageName"),
-            )
-            try {
-                startActivity(intent)
-            } catch (_: Exception) {
-                openAppInfo("Open Battery usage → select Unrestricted")
-            }
+            openAppInfo("Open Battery usage → select Unrestricted")
         } else {
             openAppInfo("Open Battery usage to verify Unrestricted is selected")
         }
