@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.5",
+    title: "Menu Bar Popover Scroll & Pinned Quit",
+    platforms: ["macOS"],
+    concise: [
+      "Header and Quit stay visible when Settings or the password locker expand",
+      "The middle of the menu bar panel scrolls instead of clipping",
+    ],
+    detailed:
+      "Restructured the menu bar popover into a pinned Spefi / IDLE header, a vertical ScrollView for telemetry, connect, restart, the password locker, and Settings & fallback, and a pinned Quit footer. The body height tracks its content and caps to the visible screen so nothing is cut off with no way to scroll.",
+  },
+  {
     version: "2.4",
     title: "Synchronized Remote Disconnect & Hands-Free Auto-Wake",
     platforms: ["macOS", "Android", "Website"],

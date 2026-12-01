@@ -1,8 +1,16 @@
 import AppKit
 import SwiftUI
 
+private struct PopoverBodyHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct MenuContentView: View {
     @ObservedObject var model: AppModel
+    @State private var bodyHeight: CGFloat = 280
 
     private let void = Color(red: 0.035, green: 0.047, blue: 0.071)
     private let card = Color(red: 0.067, green: 0.086, blue: 0.129)
@@ -34,256 +42,313 @@ struct MenuContentView: View {
         return drop
     }
 
+    private var maxBodyHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return min(460, max(220, screen - 210))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Emblem()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Spefi")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(ink)
-                    Text(model.deviceLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(steel)
-                        .lineLimit(2)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+
+            Divider().overlay(Color.white.opacity(0.08))
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 12) {
+                    telemetry
+                    if model.needsPasswordPrompt {
+                        passwordLocker
+                    } else {
+                        actions
+                    }
+                    settings
                 }
-                Spacer(minLength: 8)
-                HStack(spacing: 6) {
-                    Circle().fill(led).frame(width: 6, height: 6)
-                    Text(badge)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(steel)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(card)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: PopoverBodyHeight.self, value: proxy.size.height)
+                    }
+                )
             }
+            .frame(height: min(max(bodyHeight, 1), maxBodyHeight))
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("FLOWS")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(dim)
-                    Spacer()
-                    Text("\(model.flows)")
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(ink)
-                }
-                HStack {
-                    Text("IFACE")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(dim)
-                    Spacer()
-                    Text(model.ifaceName)
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(ink)
-                        .lineLimit(1)
-                }
-                HStack {
-                    Text("PIPE")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(dim)
-                    Spacer()
-                    Text(model.adbFallback ? "127.0.0.1:8400" : "18d1:2d00 · if 0")
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(sapphire)
-                        .lineLimit(1)
-                }
+            Divider().overlay(Color.white.opacity(0.08))
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text("RECEIVED (5S)")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(dim)
-                        Spacer()
-                        Text(model.up && model.phoneLinked
-                             ? String(format: "%d%% · %.1f Mbps", model.recvPct, model.recvMbps)
-                             : "—")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(meterColor)
-                    }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.white.opacity(0.08))
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(meterColor)
-                                .frame(width: geo.size.width * CGFloat(model.up && model.phoneLinked ? max(0, min(100, model.recvPct)) : 0) / 100.0)
-                                .animation(.easeOut(duration: 0.35), value: model.recvPct)
-                        }
-                    }
-                    .frame(height: 6)
-                }
-                .padding(.top, 2)
-
-                Text("Wi-Fi Off Safe")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(live)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(live.opacity(0.45), lineWidth: 1))
-            }
-            .padding(12)
-            .background(card)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.09), lineWidth: 1))
-
-            if model.needsPasswordPrompt {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Mac password for utun")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(ink)
-
-                    SecureField("Enter Mac login password", text: $model.passwordInput)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { model.submitPassword() }
-
-                    HStack(spacing: 6) {
-                        ForEach(AuthPersistence.allCases, id: \.self) { mode in
-                            let selected = model.authPersistence == mode
-                            Button(mode.label) {
-                                model.authPersistence = mode
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(selected ? void : steel)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(selected ? sapphire : Color.white.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                        }
-                    }
-
-                    Text(model.authPersistence.hint)
-                        .font(.system(size: 10))
-                        .foregroundStyle(dim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let err = model.authError {
-                        Text(err)
-                            .font(.system(size: 11))
-                            .foregroundStyle(drop)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    HStack(spacing: 8) {
-                        Button("Cancel") {
-                            model.cancelPasswordPrompt()
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(steel)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.06))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                        Button(model.busy ? "Checking…" : "Save & Connect") {
-                            model.submitPassword()
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(void)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(ink)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .disabled(model.busy)
-                    }
-                }
-                .padding(12)
-                .background(card)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(sapphire.opacity(0.45), lineWidth: 1))
-            } else {
-                Text(model.detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(steel)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button(model.busy ? "Working…" : (model.up ? "Disconnect Tether" : "Connect USB Tether")) {
-                    if model.up { model.disconnect() } else { model.connect() }
-                }
-                .buttonStyle(TetherButtonStyle(up: model.up, ink: ink, void: void, drop: drop))
-                .disabled(model.busy)
-                .keyboardShortcut(.defaultAction)
-
-                Button {
-                    model.restart()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Restart Tether")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(model.canRestart ? sapphire : dim)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(model.canRestart ? sapphire.opacity(0.14) : Color.white.opacity(0.03))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(model.canRestart ? sapphire.opacity(0.65) : Color.white.opacity(0.07), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(!model.canRestart)
-                .animation(.easeOut(duration: 0.2), value: model.canRestart)
-            }
-
-            DisclosureGroup(isExpanded: $model.debugOpen) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let saved = model.savedAuthMode {
-                        HStack {
-                            Text("Password: \(saved.label)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(steel)
-                            Spacer()
-                            Button("Forget") {
-                                model.forgetPassword()
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(copper)
-                        }
-                    }
-
-                    Toggle("ADB debug fallback (--adb)", isOn: $model.adbFallback)
-                        .disabled(model.up || model.busy)
-                        .font(.system(size: 12))
-                        .tint(copper)
-
-                    Text(model.adbFallback
-                         ? "USB debugging and adb forward. Wireless debugging breaks once the route moves."
-                         : "Normal connect is the USB accessory. No Developer Options. Password is saved only if you choose.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(dim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Quit") {
-                        model.disconnect()
-                        NSApplication.shared.terminate(nil)
-                    }
-                    .font(.system(size: 12))
-                    .keyboardShortcut("q")
-                }
-                .padding(.top, 4)
-            } label: {
-                Text("Settings & fallback")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(steel)
-            }
-            .tint(steel)
+            quitBar
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
         }
-        .padding(16)
         .frame(width: 332)
         .background(void)
+        .onPreferenceChange(PopoverBodyHeight.self) { bodyHeight = $0 }
         .onAppear { model.refreshDevices() }
         .onChange(of: model.adbFallback) { _, _ in
             model.refreshDevices()
         }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Emblem()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Spefi")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(ink)
+                Text(model.deviceLine)
+                    .font(.system(size: 11))
+                    .foregroundStyle(steel)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Circle().fill(led).frame(width: 6, height: 6)
+                Text(badge)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(steel)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(card)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var telemetry: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("FLOWS")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(dim)
+                Spacer()
+                Text("\(model.flows)")
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ink)
+            }
+            HStack {
+                Text("IFACE")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(dim)
+                Spacer()
+                Text(model.ifaceName)
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+            }
+            HStack {
+                Text("PIPE")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(dim)
+                Spacer()
+                Text(model.adbFallback ? "127.0.0.1:8400" : "18d1:2d00 · if 0")
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(sapphire)
+                    .lineLimit(1)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("RECEIVED (5S)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(dim)
+                    Spacer()
+                    Text(model.up && model.phoneLinked
+                         ? String(format: "%d%% · %.1f Mbps", model.recvPct, model.recvMbps)
+                         : "—")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(meterColor)
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.white.opacity(0.08))
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(meterColor)
+                            .frame(width: geo.size.width * CGFloat(model.up && model.phoneLinked ? max(0, min(100, model.recvPct)) : 0) / 100.0)
+                            .animation(.easeOut(duration: 0.35), value: model.recvPct)
+                    }
+                }
+                .frame(height: 6)
+            }
+            .padding(.top, 2)
+
+            Text("Wi-Fi Off Safe")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(live)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(live.opacity(0.45), lineWidth: 1))
+        }
+        .padding(12)
+        .background(card)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.09), lineWidth: 1))
+    }
+
+    private var actions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.detail)
+                .font(.system(size: 11))
+                .foregroundStyle(steel)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button(model.busy ? "Working…" : (model.up ? "Disconnect Tether" : "Connect USB Tether")) {
+                if model.up { model.disconnect() } else { model.connect() }
+            }
+            .buttonStyle(TetherButtonStyle(up: model.up, ink: ink, void: void, drop: drop))
+            .disabled(model.busy)
+            .keyboardShortcut(.defaultAction)
+
+            Button {
+                model.restart()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Restart Tether")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(model.canRestart ? sapphire : dim)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(model.canRestart ? sapphire.opacity(0.14) : Color.white.opacity(0.03))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(model.canRestart ? sapphire.opacity(0.65) : Color.white.opacity(0.07), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canRestart)
+            .animation(.easeOut(duration: 0.2), value: model.canRestart)
+        }
+    }
+
+    private var passwordLocker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Mac password for utun")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ink)
+
+            SecureField("Enter Mac login password", text: $model.passwordInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { model.submitPassword() }
+
+            HStack(spacing: 6) {
+                ForEach(AuthPersistence.allCases, id: \.self) { mode in
+                    let selected = model.authPersistence == mode
+                    Button(mode.label) {
+                        model.authPersistence = mode
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(selected ? void : steel)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(selected ? sapphire : Color.white.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+            }
+
+            Text(model.authPersistence.hint)
+                .font(.system(size: 10))
+                .foregroundStyle(dim)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let err = model.authError {
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundStyle(drop)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    model.cancelPasswordPrompt()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(steel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                Button(model.busy ? "Checking…" : "Save & Connect") {
+                    model.submitPassword()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(void)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(ink)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .disabled(model.busy)
+            }
+        }
+        .padding(12)
+        .background(card)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(sapphire.opacity(0.45), lineWidth: 1))
+    }
+
+    private var settings: some View {
+        DisclosureGroup(isExpanded: $model.debugOpen) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let saved = model.savedAuthMode {
+                    HStack {
+                        Text("Password: \(saved.label)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(steel)
+                        Spacer()
+                        Button("Forget") {
+                            model.forgetPassword()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(copper)
+                    }
+                }
+
+                Toggle("ADB debug fallback (--adb)", isOn: $model.adbFallback)
+                    .disabled(model.up || model.busy)
+                    .font(.system(size: 12))
+                    .tint(copper)
+
+                Text(model.adbFallback
+                     ? "USB debugging and adb forward. Wireless debugging breaks once the route moves."
+                     : "Normal connect is the USB accessory. No Developer Options. Password is saved only if you choose.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 4)
+        } label: {
+            Text("Settings & fallback")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(steel)
+        }
+        .tint(steel)
+    }
+
+    private var quitBar: some View {
+        Button("Quit") {
+            model.disconnect()
+            NSApplication.shared.terminate(nil)
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(ink)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(Color.white.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .keyboardShortcut("q")
     }
 }
 
