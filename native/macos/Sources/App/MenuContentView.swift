@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-private struct PopoverBodyHeight: PreferenceKey {
+private struct PanelContentHeight: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
@@ -10,7 +10,7 @@ private struct PopoverBodyHeight: PreferenceKey {
 
 struct MenuContentView: View {
     @ObservedObject var model: AppModel
-    @State private var bodyHeight: CGFloat = 280
+    var onHeightChange: (CGFloat) -> Void = { _ in }
 
     private let void = Color(red: 0.035, green: 0.047, blue: 0.071)
     private let card = Color(red: 0.067, green: 0.086, blue: 0.129)
@@ -42,11 +42,6 @@ struct MenuContentView: View {
         return drop
     }
 
-    private var maxBodyHeight: CGFloat {
-        let screen = NSScreen.main?.visibleFrame.height ?? 800
-        return min(460, max(220, screen - 210))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -56,25 +51,17 @@ struct MenuContentView: View {
 
             Divider().overlay(Color.white.opacity(0.08))
 
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 12) {
-                    telemetry
-                    if model.needsPasswordPrompt {
-                        passwordLocker
-                    } else {
-                        actions
-                    }
-                    settings
+            VStack(alignment: .leading, spacing: 12) {
+                telemetry
+                if model.needsPasswordPrompt {
+                    passwordLocker
+                } else {
+                    actions
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(key: PopoverBodyHeight.self, value: proxy.size.height)
-                    }
-                )
+                settings
             }
-            .frame(height: min(max(bodyHeight, 1), maxBodyHeight))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
 
             Divider().overlay(Color.white.opacity(0.08))
 
@@ -89,14 +76,22 @@ struct MenuContentView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 12)
         }
-        .frame(width: 332)
+        .frame(width: SpefiPanelLayout.width)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: PanelContentHeight.self, value: proxy.size.height)
+            }
+        )
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(void)
-        .onPreferenceChange(PopoverBodyHeight.self) { bodyHeight = $0 }
-        .onAppear {
-            model.refreshDevices()
-            model.checkForUpdate()
-        }
-        .onChange(of: model.adbFallback) { _, _ in
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        .onPreferenceChange(PanelContentHeight.self, perform: onHeightChange)
+        .onChange(of: model.adbFallback) { _ in
             model.refreshDevices()
         }
     }

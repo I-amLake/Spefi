@@ -1,17 +1,151 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @main
 struct SpefiApp: App {
-    @StateObject private var model = AppModel()
+    @NSApplicationDelegateAdaptor(SpefiAppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuContentView(model: model)
-        } label: {
-            Image(nsImage: MenuMark.image(live: model.up))
+        Settings { EmptyView() }
+    }
+}
+
+enum SpefiPanelLayout {
+    static let width: CGFloat = 332
+    static let gap: CGFloat = 6
+
+    static func frame(height: CGFloat, button: NSRect, visibleFrame: NSRect) -> NSRect {
+        let x = min(max(button.midX - width / 2, visibleFrame.minX), visibleFrame.maxX - width)
+        let top = min(button.minY - gap, visibleFrame.maxY)
+        return NSRect(x: x, y: top - ceil(height), width: width, height: ceil(height))
+    }
+}
+
+private final class TetherPanel: NSPanel {
+    var onDismiss: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func animationResizeTime(_ newFrame: NSRect) -> TimeInterval { 0.18 }
+
+    override func cancelOperation(_ sender: Any?) { onDismiss?() }
+}
+
+@MainActor
+final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let model = AppModel()
+    private var statusItem: NSStatusItem!
+    private var panel: TetherPanel!
+    private var hostingView: NSHostingView<MenuContentView>!
+    private var liveSubscription: AnyCancellable?
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
+    private var contentHeight: CGFloat = 1
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.image = MenuMark.image(live: model.up)
+            button.toolTip = "Spefi"
+            button.target = self
+            button.action = #selector(togglePanel)
         }
-        .menuBarExtraStyle(.window)
+        liveSubscription = model.$up.sink { [weak self] up in
+            self?.statusItem.button?.image = MenuMark.image(live: up)
+        }
+
+        panel = TetherPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.transient, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.delegate = self
+        panel.onDismiss = { [weak self] in self?.closePanel() }
+
+        hostingView = NSHostingView(rootView: MenuContentView(model: model) { [weak self] height in
+            // Defer AppKit layout until SwiftUI has finished publishing its preferences.
+            DispatchQueue.main.async { self?.resizePanel(to: height) }
+        })
+        hostingView.sizingOptions = []
+        panel.contentView = hostingView
+
+        NotificationCenter.default.addObserver(self, selector: #selector(repositionPanel),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(closePanel),
+            name: NSApplication.didResignActiveNotification, object: nil)
+    }
+
+    @objc private func togglePanel() {
+        if panel.isVisible {
+            closePanel()
+            return
+        }
+        hostingView.layoutSubtreeIfNeeded()
+        contentHeight = max(contentHeight, hostingView.fittingSize.height)
+        model.refreshDevices()
+        model.checkForUpdate()
+        positionPanel(animated: false)
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        installEventMonitors()
+    }
+
+    private func resizePanel(to height: CGFloat) {
+        guard height.isFinite, height > 0 else { return }
+        let height = ceil(height)
+        guard height != contentHeight else { return }
+        contentHeight = height
+        positionPanel(animated: panel.isVisible)
+    }
+
+    private func positionPanel(animated: Bool) {
+        guard let button = statusItem.button, let window = button.window,
+              let screen = window.screen else { return }
+        let buttonRect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let frame = SpefiPanelLayout.frame(height: contentHeight, button: buttonRect,
+                                           visibleFrame: screen.visibleFrame)
+        panel.setFrame(frame, display: true,
+                       animate: animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        panel.invalidateShadow()
+    }
+
+    @objc private func repositionPanel() { positionPanel(animated: false) }
+
+    @objc private func closePanel() {
+        panel.orderOut(nil)
+        removeEventMonitors()
+    }
+
+    func windowDidResignKey(_ notification: Notification) { closePanel() }
+
+    private func installEventMonitors() {
+        removeEventMonitors()
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self else { return event }
+            if event.window !== self.panel && event.window !== self.statusItem.button?.window {
+                self.closePanel()
+            }
+            return event
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.closePanel()
+        }
+    }
+
+    private func removeEventMonitors() {
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        localMonitor = nil
+        globalMonitor = nil
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        removeEventMonitors()
+        NotificationCenter.default.removeObserver(self)
     }
 }
 
