@@ -25,20 +25,28 @@ final class AoaLink: RelayLink {
     }
 
     func hello() throws {
+        try hello(ackTimeout: 12)
+    }
+
+    func hello(ackTimeout: TimeInterval = 12) throws {
         let payload: [UInt8] = [
             UInt8(SpefiProto.version >> 8),
             UInt8(SpefiProto.version & 0xFF),
         ]
         try send(type: SpefiProto.hello, id: 0, payload: payload)
         var lastHello = Date()
-        let deadline = Date().addingTimeInterval(12)
+        let deadline = Date().addingTimeInterval(ackTimeout)
+        let resendEvery = min(2.0, ackTimeout)
         while Date() < deadline {
-            if Date().timeIntervalSince(lastHello) >= 2.0 {
+            if Date().timeIntervalSince(lastHello) >= resendEvery {
                 try send(type: SpefiProto.hello, id: 0, payload: payload)
                 lastHello = Date()
             }
+            let remainMs = deadline.timeIntervalSinceNow * 1000
+            if remainMs <= 0 { break }
+            let slice = Int32(min(400, max(50, remainMs)))
             do {
-                if let reply = try pull(timeoutMs: 400) {
+                if let reply = try pull(timeoutMs: slice) {
                     if reply.type == SpefiProto.helloAck {
                         return
                     }
@@ -51,7 +59,7 @@ final class AoaLink: RelayLink {
                 lastHello = Date()
             }
         }
-        throw LinkError.message("phone did not ack hello. Accept the USB accessory prompt on the phone.")
+        throw LinkError.message("phone did not ack hello")
     }
 
     func close() {
@@ -74,13 +82,17 @@ final class AoaLink: RelayLink {
     }
 
     func send(type: UInt8, id: UInt32, payload: [UInt8]) throws {
+        try writeFrame(type: type, id: id, payload: payload, timeoutMs: 10000)
+    }
+
+    func writeFrame(type: UInt8, id: UInt32, payload: [UInt8], timeoutMs: Int32) throws {
         let frame = encodeFrame(type: type, id: id, payload: payload)
         writeLock.lock()
         defer { writeLock.unlock() }
         guard let dev, !dead else { throw LinkError.message("USB closed") }
         let n: Int32 = frame.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return -1 }
-            return spefi_aoa_write(dev, base, Int32(raw.count), 10000)
+            return spefi_aoa_write(dev, base, Int32(raw.count), timeoutMs)
         }
         if n != Int32(frame.count) {
             dead = true

@@ -17,6 +17,8 @@ enum SpefiProto {
     static let udpClose: UInt8 = 10
     static let ping: UInt8 = 11
     static let pong: UInt8 = 12
+    static let disconnect: UInt8 = 13
+    static let disconnectAck: UInt8 = 14
 }
 
 struct Frame {

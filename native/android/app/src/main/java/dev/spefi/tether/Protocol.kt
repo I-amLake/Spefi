@@ -31,6 +31,8 @@ object Protocol {
     const val UDP_CLOSE: Int = 10
     const val PING: Int = 11
     const val PONG: Int = 12
+    const val DISCONNECT: Int = 13
+    const val DISCONNECT_ACK: Int = 14
 
     data class Frame(val type: Int, val id: Int, val payload: ByteArray)
 

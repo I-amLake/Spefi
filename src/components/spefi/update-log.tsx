@@ -14,6 +14,18 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.4",
+    title: "Synchronized Remote Disconnect & Hands-Free Auto-Wake",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "Disconnect Tether on the Mac also stops the Android relay and clears its notification, in the background",
+      "Connect USB Tether with the cable still in wakes Android hands-free in about 2–3 seconds",
+      "Connection Manifest and Update Log are now v2.4",
+    ],
+    detailed:
+      "Opcode 13 (DISCONNECT) and opcode 14 (DISCONNECT_ACK) were added on both sides. macOS Disconnect sends opcode 13 on the AOA pipe with a 250 ms write bound, waits up to 80 ms for the ack, then closes USB without USBDeviceReEnumerate and tears down utun and scutil routes. sudo -n …/dev.spefi.tether.tun --stop delivers SIGTERM to that same path. Android closes relay sockets, drops the wake lock, and stopForeground + stopSelf without starting MainActivity. The next Connect gives the first HELLO 1.4 seconds; if the stopped phone does not answer, macOS calls spefi_aoa_reset once so USB_ACCESSORY_ATTACHED hits UsbAccessoryTrampolineActivity and TetherService starts in the background.",
+  },
+  {
     version: "2.2",
     title: "Interactive Update Log & Tactile Sound FX",
     platforms: ["Website"],
@@ -198,7 +210,7 @@ export function UpdateLog() {
         <div className="flex items-center gap-3">
           <p className="stamp">Update Log</p>
           <span className="rounded-full border px-2 py-0.5 font-mono text-[10px] tracking-wider text-dim" style={{ borderColor: "var(--border-default)" }}>
-            v{selected?.version ?? "2.2"} · Latest
+            v{selected?.version ?? "2.4"}{selected?.version === RELEASES[0].version ? " · Latest" : ""}
           </span>
         </div>
         <motion.span animate={{ rotate: open ? 180 : 0 }} transition={{ type: "spring", stiffness: 400, damping: 28 }} className="text-dim">

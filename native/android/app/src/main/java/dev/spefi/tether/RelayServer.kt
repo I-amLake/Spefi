@@ -21,6 +21,7 @@ class RelayServer(
     private val onMac: (Boolean) -> Unit,
     private val onFlows: (Int) -> Unit,
     private val onBroken: () -> Unit = {},
+    private val onRemoteDisconnect: () -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
@@ -144,6 +145,21 @@ class RelayServer(
                         writer.send(Protocol.PONG, 0, write64(usbTxBytes.get()))
                     } catch (_: Exception) {
                         failLink()
+                    }
+                    Protocol.DISCONNECT -> {
+                        Log.i(TAG, "Received remote DISCONNECT from macOS")
+                        try {
+                            writer.send(Protocol.DISCONNECT_ACK, 0)
+                        } catch (_: Exception) {
+                        }
+                        alive.set(false)
+                        tcp.values.forEach { it.close() }
+                        udp.values.forEach { it.close() }
+                        tcp.clear()
+                        udp.clear()
+                        onFlows(0)
+                        onRemoteDisconnect()
+                        break
                     }
                     Protocol.TCP_OPEN -> openTcp(frame.id, frame.payload, writer, tcp, alive, ::failLink, ::flowCount)
                     Protocol.TCP_DATA -> {

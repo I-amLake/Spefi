@@ -177,8 +177,12 @@ final class NatEngine {
         }
     }
 
+    var onDisconnectAck: (() -> Void)?
+
     private func handleFrame(_ frame: Frame, effects: inout Effects) {
         switch frame.type {
+        case SpefiProto.disconnectAck:
+            onDisconnectAck?()
         case SpefiProto.pong:
             lastPong = Date()
             sawPong = true

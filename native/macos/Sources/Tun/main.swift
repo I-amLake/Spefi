@@ -1,10 +1,20 @@
 import Darwin
 import Foundation
 
+let pidPath = "/tmp/spefi-tun.pid"
+
+if CommandLine.arguments.contains("--stop") {
+    if let raw = try? String(contentsOfFile: pidPath, encoding: .utf8),
+       let pid = pid_t(raw.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 {
+        _ = kill(pid, SIGTERM)
+    }
+    exit(0)
+}
+
 var stopFlag: Int32 = 0
 signal(SIGPIPE, SIG_IGN)
-signal(SIGTERM, { _ in stopFlag = 1 })
-signal(SIGINT, { _ in stopFlag = 1 })
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
 
 if geteuid() != 0 {
     fputs("spefi-tun must run as root to open a utun interface\n", stderr)
@@ -132,13 +142,13 @@ func controlLoop() {
         }
         let text = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8) ?? "" : ""
         if text.hasPrefix("STOP") {
-            stopFlag = 1
-            engineBox?.requestStop()
-            linkLock.lock()
-            let cur = activeLink
-            activeLink = nil
-            linkLock.unlock()
-            cur?.close()
+            let reply = Array("OK\n".utf8)
+            reply.withUnsafeBytes { raw in
+                if let base = raw.baseAddress { _ = Darwin.write(cfd, base, raw.count) }
+            }
+            close(cfd)
+            gracefulStop()
+            return
         }
         let reply = Array("OK\n".utf8)
         reply.withUnsafeBytes { raw in
@@ -170,8 +180,75 @@ func teardownRoutes() {
     keeper = nil
 }
 
+let stopLock = NSLock()
+var stopStarted = false
+let ackLock = NSLock()
+var disconnectAcked = false
+
+func noteDisconnectAck() {
+    ackLock.lock()
+    disconnectAcked = true
+    ackLock.unlock()
+}
+
+func gracefulStop() {
+    stopLock.lock()
+    if stopStarted {
+        stopLock.unlock()
+        return
+    }
+    stopStarted = true
+    stopLock.unlock()
+    stopFlag = 1
+    logTun("graceful disconnect requested")
+    engineBox?.onDisconnectAck = { noteDisconnectAck() }
+    engineBox?.requestStop()
+    linkLock.lock()
+    let cur = activeLink
+    activeLink = nil
+    linkLock.unlock()
+    if let aoa = cur as? AoaLink {
+        do {
+            try aoa.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
+            let deadline = Date().addingTimeInterval(0.08)
+            while Date() < deadline {
+                ackLock.lock()
+                let got = disconnectAcked
+                ackLock.unlock()
+                if got { break }
+                usleep(4_000)
+            }
+        } catch {
+            logTun("disconnect frame not delivered: \(error)")
+        }
+    } else if let cur {
+        try? cur.send(type: SpefiProto.disconnect, id: 0, payload: [])
+        usleep(80_000)
+    }
+    cur?.close()
+    teardownRoutes()
+    phoneLinked = false
+    recvPct = 0
+    recvMbps = 0.0
+    state = "idle"
+    detail = "Disconnected. Routes are removed by the helper."
+    writeStatus()
+    try? FileManager.default.removeItem(atPath: pidPath)
+    exit(0)
+}
+
+let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global(qos: .userInitiated))
+termSource.setEventHandler { gracefulStop() }
+termSource.resume()
+let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue.global(qos: .userInitiated))
+intSource.setEventHandler { gracefulStop() }
+intSource.resume()
+
 var reconnectFailures = 0
+var crispHello = !useAdb
 logTun("spefi-tun started (useAdb=\(useAdb), resetOnStart=\(resetOnStart))")
+try? "\(getpid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
+chmod(pidPath, 0o644)
 
 while stopFlag == 0 {
     state = "connecting"
@@ -203,6 +280,7 @@ while stopFlag == 0 {
     } else {
         if resetOnStart {
             resetOnStart = false
+            crispHello = false
             detail = "resetting USB accessory pipe"
             logTun("manual USB reset requested")
             writeStatus()
@@ -211,6 +289,7 @@ while stopFlag == 0 {
         while stopFlag == 0 && link == nil {
             if reconnectFailures >= 2 {
                 reconnectFailures = 0
+                crispHello = false
                 detail = "auto-resetting USB accessory pipe"
                 logTun("auto-resetting USB accessory pipe after handshake failures")
                 writeStatus()
@@ -225,11 +304,24 @@ while stopFlag == 0 {
                     connected.close()
                     break
                 }
+                let quick = crispHello
                 do {
-                    try connected.hello()
+                    try connected.hello(ackTimeout: quick ? 1.4 : 12)
+                    crispHello = false
                     link = connected
                 } catch {
                     connected.close()
+                    linkLock.lock()
+                    if activeLink === connected { activeLink = nil }
+                    linkLock.unlock()
+                    if quick {
+                        crispHello = false
+                        detail = "waking the phone relay"
+                        logTun("first hello got no reply; resetting USB to wake Android")
+                        writeStatus()
+                        spefi_aoa_reset()
+                        continue
+                    }
                     reconnectFailures += 1
                     detail = "\(error)"
                     logTun("hello failed (\(reconnectFailures)): \(error)")
@@ -262,6 +354,7 @@ while stopFlag == 0 {
     }
 
     let engine = NatEngine(link: link)
+    engine.onDisconnectAck = { noteDisconnectAck() }
     let utunWrite = NSLock()
     engine.onOutgoingPacket = { _, ip in
         utunWrite.lock()
@@ -351,6 +444,7 @@ detail = stopFlag != 0 ? "routes restored" : detail
 writeStatus()
 teardownRoutes()
 utun.closeFd()
+try? FileManager.default.removeItem(atPath: pidPath)
 if stopFlag != 0 {
     try? FileManager.default.removeItem(atPath: statusPath)
 }

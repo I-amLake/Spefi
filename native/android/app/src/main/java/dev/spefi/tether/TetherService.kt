@@ -40,7 +40,7 @@ class TetherService : Service() {
     }
 
     @Volatile private var snapshot = Snapshot()
-    @Volatile private var started = false
+    @Volatile private var remoteStopping = false
     @Volatile private var activeSession: RelayServer? = null
 
     private var relay: RelayServer? = null
@@ -59,7 +59,7 @@ class TetherService : Service() {
 
     private val accessoryWatchdog = object : Runnable {
         override fun run() {
-            if (!started) return
+            if (!started || remoteStopping) return
             val idle = synchronized(usbGate) {
                 accessoryPfd == null && accessoryThread?.isAlive != true
             }
@@ -70,7 +70,7 @@ class TetherService : Service() {
 
     private val metricsTicker = object : Runnable {
         override fun run() {
-            if (!started) return
+            if (!started || remoteStopping) return
             val now = System.nanoTime()
             val session = activeSession ?: relay
             val connected = snapshot.macConnected
@@ -209,6 +209,7 @@ class TetherService : Service() {
                 }
             },
             onFlows = { n -> publish { it.copy(flows = n) } },
+            onRemoteDisconnect = { noteRemoteDisconnect() },
         )
         relay = server
         server.start()
@@ -264,6 +265,7 @@ class TetherService : Service() {
                     },
                     onFlows = { n -> publish { it.copy(flows = n) } },
                     onBroken = { closeAccessory() },
+                    onRemoteDisconnect = { noteRemoteDisconnect() },
                 )
                 activeSession = session
                 try {
@@ -282,14 +284,16 @@ class TetherService : Service() {
                             accessoryThread = null
                         }
                     }
-                    publish {
-                        it.copy(
-                            macConnected = false,
-                            flows = 0,
-                            sentPct = 0,
-                            sentMbps = 0.0,
-                            detail = "",
-                        )
+                    if (!remoteStopping) {
+                        publish {
+                            it.copy(
+                                macConnected = false,
+                                flows = 0,
+                                sentPct = 0,
+                                sentMbps = 0.0,
+                                detail = "",
+                            )
+                        }
                     }
                 }
             }, "spefi-aoa")
@@ -308,6 +312,17 @@ class TetherService : Service() {
             pfd?.close()
         } catch (_: Exception) {
         }
+    }
+
+    private fun noteRemoteDisconnect() {
+        remoteStopping = true
+        main.post { handleRemoteDisconnect() }
+    }
+
+    private fun handleRemoteDisconnect() {
+        Log.i(TAG, "Stopping TetherService due to macOS disconnect")
+        shutdown()
+        stopSelf()
     }
 
     private fun shutdown() {
