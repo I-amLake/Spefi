@@ -11,6 +11,7 @@ import { initSound, isMuted, setMuted, playButtonClick } from "@/lib/soundFx";
 
 export function Studio() {
   const [muted, setMutedState] = useState(false);
+  const [menu, setMenu] = useState(false);
 
   useEffect(() => {
     initSound();
@@ -29,25 +30,53 @@ export function Studio() {
     if (!next) playButtonClick();
   }
 
+  function go(href: string) {
+    playButtonClick();
+    setMenu(false);
+    if (href.startsWith("#")) {
+      document.querySelector(href)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
   return (
-    <div className="bg-void text-ink">
+    <div className="min-h-[100svh] bg-void text-ink">
       <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6">
-          <a href="#top" className="flex min-h-11 items-center gap-2 font-display text-lg tracking-tight text-ink">
+        <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-4 sm:px-6 sm:py-3">
+          <a href="#top" className="flex min-h-11 shrink-0 items-center gap-2 font-display text-lg tracking-tight text-ink" onClick={() => go("#top")}>
             <Mark />
             Spefi
           </a>
-          <nav className="flex flex-wrap items-center gap-1 text-sm text-steel" aria-label="Sections">
+          <nav className="hidden items-center gap-1 text-sm text-steel md:flex" aria-label="Sections">
             <a className="min-h-11 px-2 leading-[44px]" href="#path" onClick={() => playButtonClick()}>Path</a>
             <a className="min-h-11 px-2 leading-[44px]" href="#sandbox" onClick={() => playButtonClick()}>Sandbox</a>
             <a className="min-h-11 px-2 leading-[44px]" href="#source" onClick={() => playButtonClick()}>Source</a>
           </nav>
-          <div className="ml-auto flex items-center gap-2">
-            <a className="min-h-11 px-3 text-sm leading-[44px] text-steel" href="/github" target="_blank" rel="noopener noreferrer" onClick={() => playButtonClick()}>GitHub</a>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <a className="hidden min-h-11 px-3 text-sm leading-[44px] text-steel md:inline" href="/github" target="_blank" rel="noopener noreferrer" onClick={() => playButtonClick()}>GitHub</a>
             <DownloadMenu />
             <ThemeToggle />
+            <button
+              type="button"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm text-steel md:hidden"
+              aria-expanded={menu}
+              aria-label={menu ? "Close menu" : "Open menu"}
+              onClick={() => {
+                playButtonClick();
+                setMenu((open) => !open);
+              }}
+            >
+              {menu ? "Close" : "Menu"}
+            </button>
           </div>
         </div>
+        {menu && (
+          <nav className="flex flex-col border-t px-2 py-1 md:hidden" style={{ borderColor: "var(--border-subtle)" }} aria-label="Sections">
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#path" onClick={() => go("#path")}>Path</a>
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#sandbox" onClick={() => go("#sandbox")}>Sandbox</a>
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#source" onClick={() => go("#source")}>Source</a>
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="/github" target="_blank" rel="noopener noreferrer" onClick={() => { playButtonClick(); setMenu(false); }}>GitHub</a>
+          </nav>
+        )}
       </header>
       <main id="top">
         <HeroStage />
@@ -55,7 +84,7 @@ export function Studio() {
         <Lab />
         <SourceStudio />
       </main>
-      <footer className="overflow-hidden px-4 pb-8 pt-16 sm:px-6">
+      <footer className="overflow-x-clip px-4 pb-8 pt-16 sm:px-6">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
           <p className="text-sm text-dim">AOA 2.0 · interface 0 · utun · cellular</p>
           <button

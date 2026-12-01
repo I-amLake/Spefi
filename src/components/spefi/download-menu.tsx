@@ -40,13 +40,13 @@ export function DownloadMenu() {
           playPrimaryPress();
           setOpen((value) => !value);
         }}
-        className="inline-flex min-h-11 items-center gap-2 rounded-full bg-ink px-4 text-sm font-semibold text-void"
+        className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-ink px-3 text-sm font-semibold text-void sm:gap-2 sm:px-4"
       >
         Download
         <span aria-hidden="true" className="font-mono text-[10px]">{open ? "−" : "+"}</span>
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 z-30 mt-2 flex flex-col items-end gap-1.5">
+        <div role="menu" className="absolute right-0 z-30 mt-2 flex w-max max-w-[calc(100vw-2rem)] flex-col items-stretch gap-1.5">
           {OPTIONS.map((item, index) => (
             <motion.a
               key={item.label}
@@ -60,9 +60,10 @@ export function DownloadMenu() {
               initial={reduce ? false : { opacity: 0, y: -16, scale: 0.8 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={reduce ? { duration: 0 } : { ...pop, delay: index * 0.05 }}
-              className="inline-flex h-8 items-center justify-center rounded-full border border-white/35 bg-ink/75 px-3 text-xs font-semibold text-void backdrop-blur-md"
+              className="inline-flex min-h-11 items-center justify-between gap-3 rounded-full border border-white/35 bg-ink/75 px-4 text-xs font-semibold text-void backdrop-blur-md"
             >
               {item.label}
+              <span className="font-mono text-[10px] font-medium text-void/70">{item.file}</span>
             </motion.a>
           ))}
         </div>

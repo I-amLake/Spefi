@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ensureSmooth, prefersReducedMotion } from "./smooth";
+import { ensureSmooth, prefersNativeScroll, prefersReducedMotion } from "./smooth";
 import { themeVars } from "./theme";
 
 const STAGES = [
@@ -88,7 +88,8 @@ function UsbMark() {
 export function HeroStage() {
   const [progress, setProgress] = useState(0);
   const [plugged, setPlugged] = useState(false);
-  const [scrub, setScrub] = useState(true);
+  const [scrub, setScrub] = useState(false);
+  const [compact, setCompact] = useState(false);
   const busRef = useRef<HTMLCanvasElement>(null);
   const sparkRef = useRef<HTMLCanvasElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -292,8 +293,9 @@ export function HeroStage() {
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
-    if (prefersReducedMotion()) {
+    if (prefersReducedMotion() || prefersNativeScroll()) {
       setScrub(false);
+      setCompact(window.matchMedia("(max-width: 767px)").matches);
       setProgress(1);
       setPlugged(true);
       return;
@@ -325,6 +327,7 @@ export function HeroStage() {
       });
       ScrollTrigger.refresh();
       sync(trigger.progress);
+      setScrub(true);
     })();
     return () => {
       dead = true;
@@ -337,7 +340,7 @@ export function HeroStage() {
       <Mosaic />
       <div className="relative mx-auto max-w-6xl">
         <p className="stamp">Zero Wi-Fi</p>
-        <h1 className="reveal display mt-4 max-w-4xl text-5xl text-ink sm:text-7xl">
+        <h1 className="reveal hero-title display mt-4 max-w-4xl text-ink">
           300 Mbps 5G
           <span className="mt-2 block">
             over one <UsbMark /> cable.
@@ -347,10 +350,11 @@ export function HeroStage() {
           Direct AOA 2.0 USB-C tethering from Android to MacBook. Zero Wi-Fi needed, zero ADB, zero sleep drops.
         </p>
 
-        <div ref={trackRef} className={scrub ? "relative mt-14 h-[460vh]" : "relative mt-14"}>
-          <div className={scrub ? "sticky top-20" : ""}>
-            <div className="grid items-end gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
-              <div className="relative" role="tablist" aria-label="Connection stages">
+        <div ref={trackRef} className={scrub && !compact ? "relative mt-14 h-[460vh]" : "relative mt-10 sm:mt-14"}>
+          <div className={scrub && !compact ? "sticky top-20" : ""}>
+            <div className="grid min-w-0 items-end gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
+              <div className="relative min-w-0" role="tablist" aria-label="Connection stages">
+                {!compact && (
                 <div
                   className="pointer-events-none absolute top-[13px] h-px"
                   style={{ left: 5, width: "calc(75% + 6px)" }}
@@ -365,7 +369,8 @@ export function HeroStage() {
                     }}
                   />
                 </div>
-                <div className="relative z-10 grid grid-cols-4 gap-2">
+                )}
+                <div className="relative z-10 grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-2">
                   {STAGES.map((item, index) => {
                     const active = pose.glow === index;
                     return (
@@ -378,7 +383,7 @@ export function HeroStage() {
                           }}
                         />
                         <span className="stamp block">{item.kicker}</span>
-                        <span className={`mt-1 block font-mono text-[11px] transition-colors duration-500 sm:text-xs ${active ? "text-ink" : "text-dim"}`}>
+                        <span className={`mt-1 block break-words font-mono text-[11px] leading-snug transition-colors duration-500 sm:text-xs ${active ? "text-ink" : "text-dim"}`}>
                           {item.label}
                         </span>
                       </div>
@@ -387,9 +392,9 @@ export function HeroStage() {
                 </div>
               </div>
 
-              <aside className="glass hairline w-full rounded-card p-4">
+              <aside className="glass hairline w-full min-w-0 rounded-card p-4">
                 <p className="stamp">Throughput</p>
-                <p className="display tabular mt-2 text-5xl text-ink">
+                <p className="display tabular mt-2 text-ink" style={{ fontSize: "clamp(2.6rem, 12vw, 3rem)" }}>
                   {Math.round(shown)}
                   <span className="ml-2 font-mono text-sm font-normal tracking-normal text-steel">Mbps</span>
                 </p>
@@ -409,7 +414,9 @@ export function HeroStage() {
             <div className="relative mt-6 h-36 sm:h-40">
               <canvas ref={busRef} className="bus-canvas h-full w-full touch-none" aria-label="Drag the USB-C plug to unplug the simulated cable" />
             </div>
-            <p className="mt-3 max-w-sm text-xs text-dim">Scroll lights the next stage. Drag the plug and the routes drop.</p>
+            <p className="mt-3 max-w-sm text-xs leading-relaxed text-dim">
+              {compact ? "Every stage is live. Drag the plug and the routes drop." : "Scroll lights the next stage. Drag the plug and the routes drop."}
+            </p>
           </div>
         </div>
       </div>

@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.6",
+    title: "Mobile Browser Optimization & Touch Polish",
+    platforms: ["Website"],
+    concise: [
+      "Fixed cut-off text, clipped layouts, and missing scroll-revealed sections on phone browsers for / and /github",
+      "Mobile navbar keeps the mark, Download, and Glass Light Toggle visible, and the rest moves into a menu",
+    ],
+    detailed:
+      "Phone widths skip Lenis and the pinned 100dvh chapters, so beats and metrics render in normal flow instead of staying at opacity 0. Root overflow is clipped, long manifest values wrap, and headlines use clamp(). The navbar keeps Spefi, Download, and the glass toggle on one row. Code tables scroll inside their cards. The glass toggle already uses touch-action: none, and AudioContext also resumes on touchstart.",
+  },
+  {
     version: "2.5",
     title: "Menu Bar Popover Scroll & Pinned Quit",
     platforms: ["macOS"],
@@ -216,9 +227,9 @@ export function UpdateLog() {
       <button
         type="button"
         onClick={toggle}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 sm:px-5"
+        className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5"
       >
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="stamp">Update Log</p>
           <span className="rounded-full border px-2 py-0.5 font-mono text-[10px] tracking-wider text-dim" style={{ borderColor: "var(--border-default)" }}>
             v{selected?.version ?? "2.4"}{selected?.version === RELEASES[0].version ? " · Latest" : ""}
@@ -239,7 +250,7 @@ export function UpdateLog() {
             className="overflow-hidden border-t"
             style={{ borderColor: "var(--border-subtle)" }}
           >
-            <div className="grid gap-1 p-2 sm:grid-cols-[180px_1fr]">
+            <div className="grid min-w-0 gap-3 p-2 sm:grid-cols-[minmax(0,180px)_minmax(0,1fr)] sm:gap-1">
               <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto pr-1">
                 {RELEASES.map((release) => (
                   <button
@@ -250,9 +261,9 @@ export function UpdateLog() {
                       selected?.version === release.version ? "bg-well text-ink" : "text-steel hover:bg-well/60"
                     }`}
                   >
-                    <span>
+                    <span className="min-w-0">
                       <span className="font-mono">v{release.version}</span>
-                      <span className="ml-1.5 text-dim">{release.title}</span>
+                      <span className="ml-1.5 break-words text-dim">{release.title}</span>
                     </span>
                     <Badges platforms={release.platforms} />
                   </button>
@@ -260,9 +271,9 @@ export function UpdateLog() {
               </div>
 
               {selected && (
-                <div className="border-l pl-3" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="min-w-0 sm:border-l sm:pl-3" style={{ borderColor: "var(--border-subtle)" }}>
                   <Badges platforms={selected.platforms} />
-                  <h3 className="mt-2 font-display text-base text-ink">{selected.title}</h3>
+                  <h3 className="mt-2 break-words font-display text-base text-ink">{selected.title}</h3>
                   <ul className="mt-2 space-y-1 text-sm text-steel">
                     {selected.concise.map((line) => (
                       <li key={line} className="flex gap-2">

@@ -256,9 +256,27 @@ html[data-theme="light"] .glass-toggle {
   font-weight: 700;
   letter-spacing: -0.06em;
   line-height: 0.8;
-  font-size: clamp(5.5rem, 24vw, 18rem);
+  font-size: clamp(3.25rem, 22vw, 18rem);
   color: var(--wordmark);
   user-select: none;
+}
+
+.hero-title {
+  font-size: clamp(2.35rem, 10.5vw, 4.5rem);
+}
+
+pre,
+.code-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 767px) {
+  .display {
+    line-height: 1.02;
+    overflow-wrap: anywhere;
+  }
 }
 
 .tok-c { color: var(--text-muted); }

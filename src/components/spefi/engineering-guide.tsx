@@ -102,12 +102,12 @@ export function EngineeringGuide() {
         <p className="mt-4 max-w-3xl text-sm leading-relaxed text-steel sm:text-base">
           Every message is big-endian: a 4-byte body length, then one byte of type, then a 4-byte connection id, then the payload. The body length counts the type, the id, and the payload. It is at least 5 and at most 256 KB. The connection id is how a single bulk pipe carries many sockets. Version is 1. The debug port, 8400, is not used on this path.
         </p>
-        <div className="mt-6 overflow-hidden rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
+        <div className="code-scroll mt-6 rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
           <table className="w-full text-left text-sm">
             <tbody>
               {FRAMES.map(([name, body]) => (
                 <tr key={name} className="border-b align-top" style={{ borderColor: "var(--border-subtle)" }}>
-                  <th className="w-36 px-4 py-3 font-mono text-xs font-medium text-copper sm:w-44">{name}</th>
+                  <th className="w-36 break-words px-4 py-3 font-mono text-xs font-medium text-copper sm:w-44">{name}</th>
                   <td className="px-4 py-3 leading-relaxed text-steel">{body}</td>
                 </tr>
               ))}
@@ -250,12 +250,12 @@ export function EngineeringGuide() {
       <section>
         <p className="stamp">File by file</p>
         <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">What each piece is responsible for.</h2>
-        <div className="mt-6 overflow-hidden rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
+        <div className="code-scroll mt-6 rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
           <table className="w-full text-left text-sm">
             <tbody>
               {FILES.map(([name, body]) => (
                 <tr key={name} className="border-b align-top" style={{ borderColor: "var(--border-subtle)" }}>
-                  <th className="w-40 px-4 py-3 font-mono text-[11px] font-medium text-ink sm:w-64">{name}</th>
+                  <th className="w-40 break-all px-4 py-3 font-mono text-[11px] font-medium text-ink sm:w-64">{name}</th>
                   <td className="px-4 py-3 leading-relaxed text-steel">{body}</td>
                 </tr>
               ))}

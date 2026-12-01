@@ -20,9 +20,11 @@ export function initSound() {
   const unlock = () => {
     getCtx();
     window.removeEventListener("pointerdown", unlock);
+    window.removeEventListener("touchstart", unlock);
     window.removeEventListener("keydown", unlock);
   };
   window.addEventListener("pointerdown", unlock, { once: true });
+  window.addEventListener("touchstart", unlock, { once: true, passive: true });
   window.addEventListener("keydown", unlock, { once: true });
 }
 

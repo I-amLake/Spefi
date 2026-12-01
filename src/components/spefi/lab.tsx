@@ -136,7 +136,7 @@ export function Lab() {
 
   return (
     <section id="sandbox" className="scroll-mt-24 px-4 py-20 sm:px-6">
-      <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-2">
+      <div className="mx-auto grid max-w-6xl gap-8 md:grid-cols-2">
         <div>
           <p className="stamp">Sandbox</p>
           <h2 className="display mt-3 text-4xl text-ink sm:text-5xl">Break the old path. Keep this one.</h2>
@@ -171,8 +171,8 @@ export function Lab() {
           </motion.button>
           <ol className="mt-4 flex flex-col gap-2">
             {HANDSHAKE.map((item, index) => (
-              <li key={item.name} className="flex items-center justify-between font-mono text-xs">
-                <span className={index <= step ? "text-ink" : "text-dim"}>
+              <li key={item.name} className="flex items-center justify-between gap-3 font-mono text-xs">
+                <span className={`min-w-0 break-words ${index <= step ? "text-ink" : "text-dim"}`}>
                   0{index + 1} {item.name}
                 </span>
                 <span className="tabular text-steel">{index <= step ? `${item.ms} ms` : "—"}</span>
@@ -183,7 +183,7 @@ export function Lab() {
         </div>
 
         <div>
-        <div className="rounded-card border bg-panel p-4 sm:p-5" style={{ borderColor: "var(--border-subtle)" }}>
+        <div className="min-w-0 rounded-card border bg-panel p-4 sm:p-5" style={{ borderColor: "var(--border-subtle)" }}>
           <div className="flex items-center justify-between gap-3">
             <p className="stamp">Connection manifest</p>
             <span className="font-mono text-[10px] tracking-widest text-dim">USB DESCRIPTOR</span>
@@ -255,10 +255,10 @@ function Switch({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-card border bg-well px-3 py-2" style={{ borderColor: "var(--border-subtle)" }}>
-      <div>
+    <div className="flex min-w-0 items-center justify-between gap-3 rounded-card border bg-well px-3 py-2" style={{ borderColor: "var(--border-subtle)" }}>
+      <div className="min-w-0">
         <p className="text-sm text-ink">{label}</p>
-        <p className="font-mono text-[11px] text-dim">{checked ? on : off}</p>
+        <p className="break-words font-mono text-[11px] text-dim">{checked ? on : off}</p>
       </div>
       <button
         type="button"
@@ -289,20 +289,18 @@ function Identity() {
   const rows = [
     ["Manufacturer", "Spefi"],
     ["Description", "USB tether"],
-    ["Version", "2.5"],
+    ["Version", "2.6"],
     ["URL", "https://spefi.pages.dev"],
   ];
   return (
-    <table className="w-full text-sm">
-      <tbody>
-        {rows.map(([key, value]) => (
-          <tr key={key} className="border-b" style={{ borderColor: "var(--border-subtle)" }}>
-            <th className="py-2 pr-3 text-left font-normal text-dim">{key}</th>
-            <td className="tabular py-2 text-right font-mono text-ink">{value}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="flex flex-col gap-1 text-sm">
+      {rows.map(([key, value]) => (
+        <div key={key} className="flex flex-col gap-0.5 border-b py-2 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4" style={{ borderColor: "var(--border-subtle)" }}>
+          <span className="text-dim">{key}</span>
+          <span className="min-w-0 break-all font-mono text-ink sm:text-right">{value}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -323,7 +321,7 @@ function OpenMac() {
       </div>
       <div>
         <p className="font-mono text-[11px] uppercase tracking-widest text-dim">Or strip the quarantine flag</p>
-        <pre className="mt-2 overflow-x-auto font-mono text-xs leading-6 text-sapphire">{`xattr -dr com.apple.quarantine /Applications/Spefi.app
+        <pre className="code-scroll mt-2 font-mono text-[12px] leading-6 text-sapphire sm:text-xs">{`xattr -dr com.apple.quarantine /Applications/Spefi.app
 open /Applications/Spefi.app`}</pre>
       </div>
     </div>
@@ -335,7 +333,7 @@ function Routes({ aoa, dev, wifi, awake }: { aoa: boolean; dev: boolean; wifi: b
     return <p className="text-sm text-drop">adb forward is not installed. Developer Options are off, and that is the normal state.</p>;
   }
   return (
-    <div className="font-mono text-xs leading-7 text-steel">
+    <div className="overflow-x-auto font-mono text-xs leading-7 text-steel">
       <p className="text-ink">{aoa ? "pipe  18d1:2d00  interface 0" : "pipe  127.0.0.1:8400  adb forward"}</p>
       <p>0.0.0.0/1      → utun</p>
       <p>128.0.0.0/1    → utun</p>

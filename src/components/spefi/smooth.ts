@@ -3,7 +3,7 @@ let stop: (() => void) | null = null;
 
 export async function ensureSmooth() {
   if (started) return stop;
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return null;
+  if (prefersNativeScroll()) return null;
   started = true;
   const [{ default: Lenis }, gsapMod, stMod] = await Promise.all([
     import("lenis"),
@@ -35,4 +35,12 @@ export async function ensureSmooth() {
 
 export function prefersReducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** Phones and coarse pointers keep native scrolling. Lenis fights both. */
+export function prefersNativeScroll() {
+  return (
+    prefersReducedMotion() ||
+    window.matchMedia("(max-width: 767px), (hover: none) and (pointer: coarse)").matches
+  );
 }

@@ -28,6 +28,7 @@ export function ConduitChapter() {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [band, setBand] = useState(0);
+  const [compact, setCompact] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -37,6 +38,9 @@ export function ConduitChapter() {
     let dead = false;
     let trigger: { kill: () => void } | null = null;
     const reduced = prefersReducedMotion();
+    const phone = window.matchMedia("(max-width: 767px)").matches;
+    setCompact(phone);
+    if (phone) return;
 
     void (async () => {
       await ensureSmooth();
@@ -70,6 +74,30 @@ export function ConduitChapter() {
       handle?.destroy();
     };
   }, []);
+
+  if (compact) {
+    return (
+      <section id="path" className="scroll-mt-24 px-4 py-16 sm:px-6">
+        <div className="mx-auto flex max-w-xl flex-col gap-8">
+          {BEATS.map((beat) => (
+            <article key={beat.title} className="min-w-0">
+              <Schematic on />
+              <h2 className="display mt-4 text-4xl text-ink">{beat.title}</h2>
+              <p className="mt-4 text-sm leading-relaxed text-steel">{beat.body}</p>
+            </article>
+          ))}
+          <div className="grid grid-cols-2 gap-3">
+            {METRICS.map((metric) => (
+              <article key={metric.value} className="min-w-0 rounded-card border bg-panel p-3" style={{ borderColor: "var(--border-default)" }}>
+                <p className="break-words font-mono text-lg text-ink">{metric.value}</p>
+                <p className="mt-2 text-xs leading-relaxed text-steel">{metric.note}</p>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section id="path" className="scroll-mt-24">

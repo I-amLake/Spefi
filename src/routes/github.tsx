@@ -46,9 +46,9 @@ function GithubPage() {
   }
 
   return (
-    <div className="min-h-screen bg-void text-ink">
+    <div className="min-h-[100svh] bg-void text-ink">
       <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
-        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3 sm:px-6 sm:py-3">
           <a href="/" className="flex min-h-11 items-center gap-2 font-display text-lg tracking-tight text-ink">
             <Mark />
             Spefi
@@ -64,7 +64,7 @@ function GithubPage() {
 
       <main className="mx-auto max-w-6xl px-4 pb-24 pt-28 sm:px-6">
         <p className="stamp">Repository</p>
-        <h1 className="display mt-4 max-w-4xl text-5xl text-ink sm:text-7xl">
+        <h1 className="hero-title display mt-4 max-w-4xl break-words text-ink">
           <a href={REPO} target="_blank" rel="noopener noreferrer" className="hover:text-copper">
             I-amLake/Spefi
           </a>
@@ -101,7 +101,7 @@ function GithubPage() {
           <p className="mt-4 max-w-2xl text-sm leading-relaxed text-steel sm:text-base">
             A free Apple ID can ship the menu-bar app tonight. A paid team is only for the sandboxed packet-tunnel extension, which is source-only and not the default build.
           </p>
-          <div className="mt-5 inline-flex rounded-full border p-1" style={{ borderColor: "var(--border-default)" }}>
+          <div className="mt-5 flex max-w-full flex-wrap rounded-full border p-1" style={{ borderColor: "var(--border-default)" }}>
             <TrackButton active={track === "adhoc"} onClick={() => setTrack("adhoc")}>Free ad-hoc</TrackButton>
             <TrackButton active={track === "paid"} onClick={() => setTrack("paid")}>Paid team</TrackButton>
           </div>
@@ -123,7 +123,7 @@ function GithubPage() {
       </main>
 
       <footer className="px-4 pb-10 sm:px-6">
-        <div className="mx-auto flex max-w-6xl items-center justify-between border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
           <a href="/" className="text-sm text-steel" onClick={() => playButtonClick()}>← Spefi</a>
           <button
             type="button"
@@ -185,8 +185,8 @@ function Paid() {
 function CopyBlock({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="mt-4 flex items-start justify-between gap-3 rounded-inner border bg-well px-3 py-3 font-mono text-xs text-ink" style={{ borderColor: "var(--border-subtle)" }}>
-      <pre className="whitespace-pre-wrap">{text}</pre>
+    <div className="code-scroll mt-4 flex min-w-0 items-start justify-between gap-3 rounded-inner border bg-well px-3 py-3 font-mono text-[12px] leading-relaxed text-ink sm:text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+      <pre className="min-w-0 whitespace-pre-wrap break-all">{text}</pre>
       <button
         type="button"
         className="shrink-0 text-sapphire"

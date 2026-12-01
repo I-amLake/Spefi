@@ -101,7 +101,7 @@ export function SourceStudio() {
         <p className="mt-4 max-w-xl text-sm leading-relaxed text-steel sm:text-base">
           Short notes for each file. The long version, every step of the cable, is on the GitHub page.
         </p>
-        <div className="mt-6 flex flex-wrap gap-2">
+        <div className="mt-6 flex gap-2 overflow-x-auto pb-1">
           {GROUPS.map((item) => (
             <button
               key={item.id}
@@ -110,7 +110,7 @@ export function SourceStudio() {
                 playButtonClick();
                 setGroup(item.id);
               }}
-              className="relative min-h-11 px-3 font-mono text-xs"
+              className="relative min-h-11 shrink-0 px-3 font-mono text-xs"
             >
               {group === item.id && <motion.span layoutId="file-group" className="absolute inset-0 rounded-inner bg-well" transition={spring} />}
               <span className={`relative ${group === item.id ? "text-ink" : "text-dim"}`}>{item.label}</span>
@@ -128,7 +128,7 @@ export function SourceStudio() {
                     playSelectItem();
                     setSelected(file.path);
                   }}
-                  className={`w-full px-3 py-2 text-left font-mono text-[11px] ${active?.path === file.path ? "bg-well text-copper" : "text-steel"}`}
+                  className={`w-full min-w-0 break-all px-3 py-2 text-left font-mono text-[11px] ${active?.path === file.path ? "bg-well text-copper" : "text-steel"}`}
                 >
                   {file.path.split("/").slice(-2).join("/")}
                 </button>
