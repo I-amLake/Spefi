@@ -185,7 +185,7 @@ class RelayServer(
                 }
             }
         } catch (_: EOFException) {
-            if (!remoteDisconnect) onLinkClosed()
+            if (!remoteDisconnect) onRemoteDisconnect()
         } catch (_: Exception) {
             if (!remoteDisconnect) onLinkClosed()
         } finally {

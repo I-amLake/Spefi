@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.86",
+    title: "Disconnect Reaches the Phone",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "Disconnect Tether writes the USB stop frame before the Mac closes the pipe, so Android leaves Linked",
+      "The update log version list scrolls with a trackpad instead of moving the page",
+    ],
+    detailed:
+      "gracefulStop now owns teardown. It pauses new packets, sends opcode 13, and waits for opcode 14 while the main loop is parked, so requestStop cannot AbortPipe first. An accessory EOF stops the Android relay instead of leaving it Linked. The update log list is a fixed scrollport that Lenis will not steal.",
+  },
+  {
     version: "2.85",
     title: "Menu Bar Panel Resizing",
     platforms: ["macOS"],
@@ -272,8 +283,12 @@ export function UpdateLog() {
             className="overflow-hidden border-t"
             style={{ borderColor: "var(--border-subtle)" }}
           >
-            <div className="grid min-w-0 gap-3 p-2 sm:grid-cols-[minmax(0,180px)_minmax(0,1fr)] sm:gap-1">
-              <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto pr-1">
+            <div className="grid min-w-0 gap-3 p-2 sm:grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)] sm:gap-1">
+              <div
+                data-lenis-prevent
+                data-lenis-prevent-wheel
+                className="flex h-64 min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain pr-1"
+              >
                 {RELEASES.map((release) => (
                   <button
                     key={release.version}
@@ -293,7 +308,12 @@ export function UpdateLog() {
               </div>
 
               {selected && (
-                <div className="min-w-0 sm:border-l sm:pl-3" style={{ borderColor: "var(--border-subtle)" }}>
+                <div
+                  data-lenis-prevent
+                  data-lenis-prevent-wheel
+                  className="max-h-64 min-h-0 overflow-y-auto overscroll-contain sm:border-l sm:pl-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
                   <Badges platforms={selected.platforms} />
                   <h3 className="mt-2 break-words font-display text-base text-ink">{selected.title}</h3>
                   <ul className="mt-2 space-y-1 text-sm text-steel">

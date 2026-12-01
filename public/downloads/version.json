@@ -1,15 +1,15 @@
 {
-  "version": "2.8",
+  "version": "2.86",
   "macos": {
-    "version": "2.8",
-    "build": 28,
+    "version": "2.86",
+    "build": 286,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Fixed two-way disconnect and added one-click in-app auto-updates."
+    "notes": "Disconnect now reaches the phone before the USB pipe closes."
   },
   "android": {
-    "version": "2.8",
-    "versionCode": 28,
+    "version": "2.86",
+    "versionCode": 286,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Fixed two-way disconnect and added one-click in-app auto-updates."
+    "notes": "Disconnect now reaches the phone before the USB pipe closes."
   }
 }

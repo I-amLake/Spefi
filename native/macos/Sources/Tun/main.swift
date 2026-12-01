@@ -188,6 +188,21 @@ let stopLock = NSLock()
 var stopStarted = false
 let ackLock = NSLock()
 var disconnectAcked = false
+let shutdownStateLock = NSLock()
+var gracefulStopping = false
+var pauseIngest = false
+
+func isGracefulStopping() -> Bool {
+    shutdownStateLock.lock()
+    defer { shutdownStateLock.unlock() }
+    return gracefulStopping
+}
+
+func shouldPauseIngest() -> Bool {
+    shutdownStateLock.lock()
+    defer { shutdownStateLock.unlock() }
+    return pauseIngest
+}
 
 func noteDisconnectAck() {
     ackLock.lock()
@@ -195,7 +210,7 @@ func noteDisconnectAck() {
     ackLock.unlock()
 }
 
-func gracefulStop(reason: String) {
+func gracefulStop(reason: String, notifyPhone: Bool = true) {
     stopLock.lock()
     if stopStarted {
         stopLock.unlock()
@@ -203,13 +218,17 @@ func gracefulStop(reason: String) {
     }
     stopStarted = true
     stopLock.unlock()
+    shutdownStateLock.lock()
+    gracefulStopping = true
+    pauseIngest = true
+    shutdownStateLock.unlock()
     stopFlag = 1
     logTun("SIGTERM caught via \(reason). Writing MSG_DISCONNECT before USB close.")
     engineBox?.onDisconnectAck = { noteDisconnectAck() }
     linkLock.lock()
     let cur = activeLink
     linkLock.unlock()
-    if let aoa = cur as? AoaLink {
+    if notifyPhone, let aoa = cur as? AoaLink {
         do {
             let wrote = try aoa.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
             logTun("MSG_DISCONNECT wrote \(wrote.bytes) bytes kr=0x\(String(wrote.kr, radix: 16))")
@@ -227,11 +246,11 @@ func gracefulStop(reason: String) {
         } catch {
             logTun("MSG_DISCONNECT write failed: \(error)")
         }
-    } else if let cur {
+    } else if notifyPhone, let cur {
         try? cur.send(type: SpefiProto.disconnect, id: 0, payload: [])
         logTun("MSG_DISCONNECT sent on non-AOA link")
         usleep(150_000)
-    } else {
+    } else if notifyPhone {
         logTun("MSG_DISCONNECT skipped, no active link")
     }
     engineBox?.requestStop()
@@ -311,7 +330,7 @@ while stopFlag == 0 {
                 activeLink = connected
                 linkLock.unlock()
                 if stopFlag != 0 {
-                    connected.close()
+                    if !isGracefulStopping() { connected.close() }
                     break
                 }
                 let quick = crispHello
@@ -393,12 +412,14 @@ while stopFlag == 0 {
 
     while stopFlag == 0 && !engine.linkDead {
         if let packet = utun.readPacket() {
-            engine.ingest(ip: packet.ip)
+            if !shouldPauseIngest() {
+                engine.ingest(ip: packet.ip)
+            }
         }
         let now = Date()
         let quiet = now.timeIntervalSince(engine.lastPong)
         let missed = engine.sawPong ? quiet > 30 : now.timeIntervalSince(upSince) > 30
-        if missed {
+        if missed && !isGracefulStopping() {
             detail = "keepalive missed, reconnecting"
             logTun("drop: keepalive missed (sawPong=\(engine.sawPong), quiet=\(Int(quiet))s, flows=\(engine.flowCount))")
             engine.requestStop()
@@ -427,6 +448,9 @@ while stopFlag == 0 {
             lastStatusWrite = now
         }
     }
+    if isGracefulStopping() {
+        while true { Thread.sleep(forTimeInterval: 0.25) }
+    }
     engine.requestStop()
     let joinDeadline = Date().addingTimeInterval(2.0)
     while !pump.isFinished && Date() < joinDeadline { Thread.sleep(forTimeInterval: 0.01) }
@@ -449,6 +473,9 @@ while stopFlag == 0 {
 phoneLinked = false
 recvPct = 0
 recvMbps = 0.0
+if isGracefulStopping() {
+    while true { Thread.sleep(forTimeInterval: 0.25) }
+}
 state = "stopping"
 detail = stopFlag != 0 ? "routes restored" : detail
 writeStatus()
