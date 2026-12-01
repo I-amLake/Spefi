@@ -134,6 +134,24 @@
             </LinearLayout>
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/update_button"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="14dp"
+                android:backgroundTint="#3A2A12"
+                android:fontFamily="sans-serif-medium"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Update Spefi"
+                android:textAllCaps="false"
+                android:textColor="@color/ivory"
+                android:textSize="15sp"
+                android:visibility="gone"
+                app:cornerRadius="14dp"
+                app:strokeColor="#F59E0B"
+                app:strokeWidth="1dp" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/toggle"
                 android:layout_width="match_parent"
                 android:layout_height="64dp"

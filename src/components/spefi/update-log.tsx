@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.8",
+    title: "Two-Way Disconnect & In-App Updates",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "Disconnect Tether now stops the Android relay instead of leaving it on Linked",
+      "macOS and Android show a glowing Update button when a newer build is published",
+    ],
+    detailed:
+      "The Mac helper was closing the USB pipe inside requestStop before opcode 13 (DISCONNECT) was written, so the phone never saw it and stayed Linked. Disconnect now sends SIGTERM via spefi-tun --stop, writes opcode 13 first, waits up to 150 ms for opcode 14, then closes USB without a bus reset. An EOF on the accessory pipe also clears Linked. Both apps check downloads/version.json and offer a one-click update.",
+  },
+  {
     version: "2.6",
     title: "Mobile Browser Optimization & Touch Polish",
     platforms: ["Website"],

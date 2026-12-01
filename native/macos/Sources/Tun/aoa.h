@@ -19,3 +19,5 @@ void spefi_aoa_reset(void);
 /* >0 bytes, 0 on timeout, <0 on unplug or I/O error. */
 int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms);
 int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms);
+/* Last WritePipeTO status. 0 is kIOReturnSuccess. */
+int spefi_aoa_last_kr(SpefiAoa *dev);

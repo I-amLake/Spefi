@@ -4,9 +4,13 @@ import Foundation
 let pidPath = "/tmp/spefi-tun.pid"
 
 if CommandLine.arguments.contains("--stop") {
+    logTun("--stop invoked")
     if let raw = try? String(contentsOfFile: pidPath, encoding: .utf8),
        let pid = pid_t(raw.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 {
+        logTun("--stop sending SIGTERM to pid \(pid)")
         _ = kill(pid, SIGTERM)
+    } else {
+        logTun("--stop found no live spefi-tun pid")
     }
     exit(0)
 }
@@ -147,7 +151,7 @@ func controlLoop() {
                 if let base = raw.baseAddress { _ = Darwin.write(cfd, base, raw.count) }
             }
             close(cfd)
-            gracefulStop()
+            gracefulStop(reason: "control STOP")
             return
         }
         let reply = Array("OK\n".utf8)
@@ -191,7 +195,7 @@ func noteDisconnectAck() {
     ackLock.unlock()
 }
 
-func gracefulStop() {
+func gracefulStop(reason: String) {
     stopLock.lock()
     if stopStarted {
         stopLock.unlock()
@@ -200,31 +204,37 @@ func gracefulStop() {
     stopStarted = true
     stopLock.unlock()
     stopFlag = 1
-    logTun("graceful disconnect requested")
+    logTun("SIGTERM caught via \(reason). Writing MSG_DISCONNECT before USB close.")
     engineBox?.onDisconnectAck = { noteDisconnectAck() }
-    engineBox?.requestStop()
     linkLock.lock()
     let cur = activeLink
-    activeLink = nil
     linkLock.unlock()
     if let aoa = cur as? AoaLink {
         do {
-            try aoa.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
-            let deadline = Date().addingTimeInterval(0.08)
+            let wrote = try aoa.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
+            logTun("MSG_DISCONNECT wrote \(wrote.bytes) bytes kr=0x\(String(wrote.kr, radix: 16))")
+            let deadline = Date().addingTimeInterval(0.15)
             while Date() < deadline {
                 ackLock.lock()
                 let got = disconnectAcked
                 ackLock.unlock()
-                if got { break }
+                if got {
+                    logTun("MSG_DISCONNECT_ACK received")
+                    break
+                }
                 usleep(4_000)
             }
         } catch {
-            logTun("disconnect frame not delivered: \(error)")
+            logTun("MSG_DISCONNECT write failed: \(error)")
         }
     } else if let cur {
         try? cur.send(type: SpefiProto.disconnect, id: 0, payload: [])
-        usleep(80_000)
+        logTun("MSG_DISCONNECT sent on non-AOA link")
+        usleep(150_000)
+    } else {
+        logTun("MSG_DISCONNECT skipped, no active link")
     }
+    engineBox?.requestStop()
     cur?.close()
     teardownRoutes()
     phoneLinked = false
@@ -238,10 +248,10 @@ func gracefulStop() {
 }
 
 let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global(qos: .userInitiated))
-termSource.setEventHandler { gracefulStop() }
+termSource.setEventHandler { gracefulStop(reason: "SIGTERM") }
 termSource.resume()
 let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue.global(qos: .userInitiated))
-intSource.setEventHandler { gracefulStop() }
+intSource.setEventHandler { gracefulStop(reason: "SIGINT") }
 intSource.resume()
 
 var reconnectFailures = 0

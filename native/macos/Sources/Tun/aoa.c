@@ -23,6 +23,7 @@ struct SpefiAoa {
     pthread_mutex_t mu;
     int refs;
     int closed;
+    int last_kr;
 };
 
 /* refs starts at 1 for the owner. In-flight read/write take another ref so
@@ -360,6 +361,7 @@ int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
     if (dev == NULL || len < 0) return -1;
     pthread_mutex_lock(&dev->mu);
     if (dev->closed || dev->intf == NULL) {
+        if (dev != NULL) dev->last_kr = -1;
         pthread_mutex_unlock(&dev->mu);
         return -1;
     }
@@ -386,7 +388,18 @@ int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
             (UInt32)timeout_ms,
             (UInt32)timeout_ms);
     }
+    pthread_mutex_lock(&dev->mu);
+    dev->last_kr = (int)kr;
+    pthread_mutex_unlock(&dev->mu);
     release_aoa(dev);
     if (kr != kIOReturnSuccess) return -1;
     return len;
+}
+
+int spefi_aoa_last_kr(SpefiAoa *dev) {
+    if (dev == NULL) return -1;
+    pthread_mutex_lock(&dev->mu);
+    int kr = dev->last_kr;
+    pthread_mutex_unlock(&dev->mu);
+    return kr;
 }

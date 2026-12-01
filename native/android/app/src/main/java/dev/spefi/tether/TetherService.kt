@@ -210,6 +210,7 @@ class TetherService : Service() {
             },
             onFlows = { n -> publish { it.copy(flows = n) } },
             onRemoteDisconnect = { noteRemoteDisconnect() },
+            onLinkClosed = { noteLinkClosed() },
         )
         relay = server
         server.start()
@@ -266,6 +267,7 @@ class TetherService : Service() {
                     onFlows = { n -> publish { it.copy(flows = n) } },
                     onBroken = { closeAccessory() },
                     onRemoteDisconnect = { noteRemoteDisconnect() },
+                    onLinkClosed = { noteLinkClosed() },
                 )
                 activeSession = session
                 try {
@@ -314,6 +316,21 @@ class TetherService : Service() {
         }
     }
 
+    private fun noteLinkClosed() {
+        main.post {
+            if (remoteStopping) return@post
+            publish {
+                it.copy(
+                    macConnected = false,
+                    flows = 0,
+                    sentPct = 0,
+                    sentMbps = 0.0,
+                    detail = "Mac disconnected. Relay is idle.",
+                )
+            }
+        }
+    }
+
     private fun noteRemoteDisconnect() {
         remoteStopping = true
         main.post { handleRemoteDisconnect() }
@@ -321,6 +338,15 @@ class TetherService : Service() {
 
     private fun handleRemoteDisconnect() {
         Log.i(TAG, "Stopping TetherService due to macOS disconnect")
+        publish {
+            it.copy(
+                macConnected = false,
+                flows = 0,
+                sentPct = 0,
+                sentMbps = 0.0,
+                detail = "Idle. Stopped by the Mac.",
+            )
+        }
         shutdown()
         stopSelf()
     }

@@ -85,7 +85,8 @@ final class AoaLink: RelayLink {
         try writeFrame(type: type, id: id, payload: payload, timeoutMs: 10000)
     }
 
-    func writeFrame(type: UInt8, id: UInt32, payload: [UInt8], timeoutMs: Int32) throws {
+    @discardableResult
+    func writeFrame(type: UInt8, id: UInt32, payload: [UInt8], timeoutMs: Int32) throws -> (bytes: Int32, kr: Int32) {
         let frame = encodeFrame(type: type, id: id, payload: payload)
         writeLock.lock()
         defer { writeLock.unlock() }
@@ -94,10 +95,12 @@ final class AoaLink: RelayLink {
             guard let base = raw.baseAddress else { return -1 }
             return spefi_aoa_write(dev, base, Int32(raw.count), timeoutMs)
         }
+        let kr = spefi_aoa_last_kr(dev)
         if n != Int32(frame.count) {
             dead = true
-            throw LinkError.message("USB unplugged")
+            throw LinkError.message("USB write failed bytes=\(n) kr=0x\(String(kr, radix: 16))")
         }
+        return (bytes: n, kr: kr)
     }
 
     func recv() throws -> Frame {

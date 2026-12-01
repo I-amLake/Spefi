@@ -22,6 +22,7 @@ class RelayServer(
     private val onFlows: (Int) -> Unit,
     private val onBroken: () -> Unit = {},
     private val onRemoteDisconnect: () -> Unit = {},
+    private val onLinkClosed: () -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
@@ -116,6 +117,7 @@ class RelayServer(
         val tcp = ConcurrentHashMap<Int, TcpLeg>()
         val udp = ConcurrentHashMap<Int, UdpLeg>()
         val alive = AtomicBoolean(true)
+        var remoteDisconnect = false
 
         fun flowCount() = tcp.size + udp.size
 
@@ -148,6 +150,7 @@ class RelayServer(
                     }
                     Protocol.DISCONNECT -> {
                         Log.i(TAG, "Received remote DISCONNECT from macOS")
+                        remoteDisconnect = true
                         try {
                             writer.send(Protocol.DISCONNECT_ACK, 0)
                         } catch (_: Exception) {
@@ -182,7 +185,9 @@ class RelayServer(
                 }
             }
         } catch (_: EOFException) {
+            if (!remoteDisconnect) onLinkClosed()
         } catch (_: Exception) {
+            if (!remoteDisconnect) onLinkClosed()
         } finally {
             alive.set(false)
             tcp.values.forEach { it.close() }

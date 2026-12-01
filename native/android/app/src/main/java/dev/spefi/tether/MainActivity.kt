@@ -1,6 +1,7 @@
 package dev.spefi.tether
 
 import android.Manifest
+import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.content.BroadcastReceiver
@@ -64,6 +65,8 @@ class MainActivity : AppCompatActivity() {
     private var updatingBgSwitch = false
     private var appliedFace = Face.NONE
     private var breath: ValueAnimator? = null
+    private var updateGlow: ObjectAnimator? = null
+    private var pendingUpdate: AppUpdate.Offer? = null
     private val tinters = HashMap<View, ValueAnimator>()
 
     private val permissionReceiver = object : BroadcastReceiver() {
@@ -97,6 +100,30 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         findViewById<MaterialButton>(R.id.toggle).setOnClickListener { toggle() }
+        val update = findViewById<MaterialButton>(R.id.update_button)
+        update.setOnClickListener { installUpdate() }
+        Thread {
+            val offer = try {
+                AppUpdate.check(this)
+            } catch (_: Exception) {
+                null
+            }
+            if (offer != null) {
+                runOnUiThread {
+                    pendingUpdate = offer
+                    update.visibility = View.VISIBLE
+                    update.text = if (offer.notes.isBlank()) "Update Spefi" else "Update Spefi"
+                    if (updateGlow == null) {
+                        updateGlow = ObjectAnimator.ofFloat(update, View.ALPHA, 1f, 0.55f).apply {
+                            duration = 900
+                            repeatMode = ValueAnimator.REVERSE
+                            repeatCount = ValueAnimator.INFINITE
+                            start()
+                        }
+                    }
+                }
+            }
+        }.start()
 
         val bgSwitch = findViewById<MaterialSwitch>(R.id.bg_switch)
         bgSwitch.thumbTintList = ColorStateList(
@@ -165,6 +192,28 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         super.onStop()
+    }
+
+    private fun installUpdate() {
+        val offer = pendingUpdate ?: return
+        val button = findViewById<MaterialButton>(R.id.update_button)
+        button.isEnabled = false
+        button.text = "Downloading…"
+        Thread {
+            try {
+                AppUpdate.downloadAndInstall(this, offer)
+                runOnUiThread {
+                    button.isEnabled = true
+                    button.text = "Update Spefi"
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    button.isEnabled = true
+                    button.text = "Update Spefi"
+                    Toast.makeText(this, e.message ?: "Update failed", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun toggle() {

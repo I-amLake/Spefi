@@ -78,6 +78,12 @@ struct MenuContentView: View {
 
             Divider().overlay(Color.white.opacity(0.08))
 
+            if model.updateAvailable {
+                updateButton
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+            }
+
             quitBar
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -86,7 +92,10 @@ struct MenuContentView: View {
         .frame(width: 332)
         .background(void)
         .onPreferenceChange(PopoverBodyHeight.self) { bodyHeight = $0 }
-        .onAppear { model.refreshDevices() }
+        .onAppear {
+            model.refreshDevices()
+            model.checkForUpdate()
+        }
         .onChange(of: model.adbFallback) { _, _ in
             model.refreshDevices()
         }
@@ -334,6 +343,31 @@ struct MenuContentView: View {
                 .foregroundStyle(steel)
         }
         .tint(steel)
+    }
+
+    private var updateButton: some View {
+        Button {
+            model.installUpdate()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.busy ? "Downloading…" : "Update Spefi")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(model.updateNotes.isEmpty ? "A newer build is on spefi.pages.dev." : model.updateNotes)
+                    .font(.system(size: 10))
+                    .foregroundStyle(steel)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(ink)
+        .background(copper.opacity(0.18))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(copper, lineWidth: 1))
+        .shadow(color: copper.opacity(0.55), radius: 8)
+        .disabled(model.busy)
     }
 
     private var quitBar: some View {

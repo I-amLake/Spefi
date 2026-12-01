@@ -205,7 +205,10 @@ final class AppModel: ObservableObject {
     @Published var up = false
     @Published var phoneLinked = false
     @Published var adbFallback = false
+    @Published var updateAvailable = false
+    @Published var updateNotes = ""
     @Published var debugOpen = false
+    private var updateDownload: URL?
     @Published var flows = 0
     @Published var ifaceName = "—"
     @Published var recvPct = 0
@@ -340,7 +343,7 @@ final class AppModel: ObservableObject {
         needsPasswordPrompt = false
         forwardTimer?.invalidate()
         statusTimer?.invalidate()
-        Self.sendStopSignal()
+        Self.requestGracefulStop()
         if let adb = adbURL {
             _ = run(adb, ["forward", "--remove", "tcp:8400"])
         }
@@ -352,6 +355,50 @@ final class AppModel: ObservableObject {
         busy = false
         detail = "Disconnected. Routes are removed by the helper."
         refreshDevices()
+    }
+
+    func checkForUpdate() {
+        let current = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0
+        Task.detached { [weak self] in
+            guard let url = URL(string: "https://spefi.pages.dev/downloads/version.json"),
+                  let data = try? Data(contentsOf: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let mac = json["macos"] as? [String: Any],
+                  let build = mac["build"] as? Int,
+                  build > current,
+                  let link = mac["downloadUrl"] as? String,
+                  let download = URL(string: link)
+            else { return }
+            let notes = mac["notes"] as? String ?? ""
+            await MainActor.run {
+                self?.updateDownload = download
+                self?.updateNotes = notes
+                self?.updateAvailable = true
+            }
+        }
+    }
+
+    func installUpdate() {
+        guard let download = updateDownload else { return }
+        busy = true
+        detail = "Downloading the Spefi update…"
+        Task.detached { [weak self] in
+            do {
+                let data = try Data(contentsOf: download)
+                let dest = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Spefi.dmg")
+                try data.write(to: dest, options: .atomic)
+                await MainActor.run {
+                    NSWorkspace.shared.open(dest)
+                    self?.busy = false
+                    self?.detail = "Update disk opened. Drag Spefi into Applications, then reopen it."
+                }
+            } catch {
+                await MainActor.run {
+                    self?.busy = false
+                    self?.detail = "Update download failed: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     private func authenticateAndStart(reset: Bool) async {
@@ -496,6 +543,20 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    nonisolated private static func requestGracefulStop() {
+        if HelperAuth.installedHelperMatchesBundle() {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+            proc.arguments = ["-n", HelperAuth.installedHelperPath, "--stop"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            try? proc.run()
+            proc.waitUntilExit()
+        }
+        sendStopSignal()
     }
 
     nonisolated private static func sendStopSignal() {
