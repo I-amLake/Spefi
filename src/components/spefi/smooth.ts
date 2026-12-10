@@ -1,86 +1,41 @@
-let started = false;
-let stop: (() => void) | null = null;
+import { useSyncExternalStore } from "react";
 
-type LenisLike = {
-  resize: () => void;
-  scrollTo: (
-    target: string | number | Element,
-    opts?: { immediate?: boolean; force?: boolean; duration?: number },
-  ) => void;
-};
+const compactQuery = "(max-width: 767px), (hover: none) and (pointer: coarse), (prefers-reduced-motion: reduce)";
 
-let lenisRef: LenisLike | null = null;
-
-export async function ensureSmooth() {
-  if (started) return stop;
-  if (prefersNativeScroll()) return null;
-  started = true;
-  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
-  const [{ default: Lenis }, gsapMod, stMod] = await Promise.all([
-    import("lenis"),
-    import("gsap"),
-    import("gsap/ScrollTrigger"),
-  ]);
-  const gsap = gsapMod.default;
-  const { ScrollTrigger } = stMod;
-  gsap.registerPlugin(ScrollTrigger);
-  const lenis = new Lenis({
-    lerp: 0.1,
-    wheelMultiplier: 1,
-    anchors: false,
-    autoRaf: false,
-    stopInertiaOnNavigate: true,
-  });
-  lenisRef = lenis;
-  lenis.on("scroll", ScrollTrigger.update);
-  const tick = (time: number) => {
-    lenis.raf(time * 1000);
-  };
-  gsap.ticker.add(tick);
-  gsap.ticker.lagSmoothing(0);
-  stop = () => {
-    gsap.ticker.remove(tick);
-    lenis.destroy();
-    lenisRef = null;
-    started = false;
-    stop = null;
-  };
-  requestAnimationFrame(() => syncScrollPosition());
-  return stop;
+function subscribe(listener: () => void) {
+  const query = window.matchMedia(compactQuery);
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
 }
 
-/** Re-sync Lenis after pin spacers land so a hash reload cannot leave it catching up. */
-export function syncScrollPosition() {
-  const lenis = lenisRef;
-  if (!lenis) return;
-  lenis.resize();
-  const hash = window.location.hash;
-  if (hash.length > 1 && document.querySelector(hash)) {
-    lenis.scrollTo(hash, { immediate: true, force: true });
-  } else {
-    lenis.scrollTo(window.scrollY, { immediate: true, force: true });
-  }
+export function useCompactChapters() {
+  return useSyncExternalStore(subscribe, () => window.matchMedia(compactQuery).matches, () => false);
 }
 
-/** One smooth scroll. Does not let the browser hash jump run as well. */
+// CSS owns the sticky layout. Measure the track in its normal document position,
+// even when its child is stuck at the top of the viewport.
+export function trackProgress(track: HTMLElement, start: number, update: (value: number) => void) {
+  const measure = () => {
+    const rect = track.getBoundingClientRect();
+    const distance = Math.max(1, rect.height - window.innerHeight + start);
+    update(Math.min(1, Math.max(0, (start - rect.top) / distance)));
+  };
+  const observer = new ResizeObserver(measure);
+  observer.observe(document.body);
+  window.addEventListener("scroll", measure, { passive: true });
+  window.addEventListener("resize", measure);
+  measure();
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("scroll", measure);
+    window.removeEventListener("resize", measure);
+  };
+}
+
 export function scrollToSection(hash: string) {
-  const id = hash.startsWith("#") ? hash : `#${hash}`;
-  const node = document.querySelector(id);
+  const node = document.getElementById(hash.slice(1));
   if (!node) return;
-  if (lenisRef) lenisRef.scrollTo(node, { duration: 1.05, force: true });
-  else node.scrollIntoView({ behavior: "auto", block: "start" });
-  const next = id === "#top" ? `${location.pathname}${location.search}` : `${location.pathname}${location.search}${id}`;
-  history.pushState(null, "", next);
-}
-
-export function prefersReducedMotion() {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-/** Phones and coarse pointers keep native scrolling. Lenis fights both. */
-export function prefersNativeScroll() {
-  return (
-    prefersReducedMotion() ||
-    window.matchMedia("(max-width: 767px), (hover: none) and (pointer: coarse)").matches
-  );
+  const next = location.pathname + location.search + (hash === "#top" ? "" : hash);
+  if (next !== location.pathname + location.search + location.hash) history.pushState(null, "", next);
+  node.scrollIntoView({ behavior: window.matchMedia(compactQuery).matches ? "instant" : "smooth" });
 }

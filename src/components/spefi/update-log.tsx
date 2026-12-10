@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.89",
+    title: "Steady Scrolling Through Path",
+    platforms: ["Website"],
+    concise: [
+      "Path stays visible on the first visit, even while the animation loads",
+      "Opening a section or refreshing its link keeps scrolling at your usual speed",
+    ],
+    detailed:
+      "The page reserves space for the opening animation and Path from the first paint. Your browser handles wheel and trackpad input, and loading the animation no longer sends you back to the last section you clicked.",
+  },
+  {
     version: "2.88",
     title: "Photo Uploads Keep the Link",
     platforms: ["macOS", "Android", "Website"],
