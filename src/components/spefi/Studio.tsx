@@ -6,7 +6,7 @@ import { HeroStage } from "./hero-stage";
 import { Lab } from "./lab";
 import { Mark } from "./mark";
 import { SourceStudio } from "./source-studio";
-import { ensureSmooth, scrollToSection } from "./smooth";
+import { scrollToSection } from "./smooth";
 import { initSound, isMuted, setMuted, playButtonClick } from "@/lib/soundFx";
 
 export function Studio() {
@@ -16,11 +16,13 @@ export function Studio() {
   useEffect(() => {
     initSound();
     setMutedState(isMuted());
-    let cancel: (() => void) | null = null;
-    void ensureSmooth().then((stop) => {
-      cancel = stop;
+    // Align deep links once after the compact layout has hydrated.
+    const hash = location.hash;
+    if (!hash) return;
+    const frame = requestAnimationFrame(() => {
+      if (location.hash === hash) document.getElementById(hash.slice(1))?.scrollIntoView();
     });
-    return () => cancel?.();
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   function toggleMute() {

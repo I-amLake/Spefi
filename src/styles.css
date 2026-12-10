@@ -307,6 +307,18 @@ pre,
   pointer-events: auto;
 }
 
+/* Reserve both chapters before hydration, including on direct fragment loads. */
+.hero-track { height: 460vh; }
+.hero-track > div { position: sticky; top: 5rem; }
+.conduit-track { height: 380vh; height: 380dvh; }
+.conduit-track .conduit-stage { position: sticky; top: 0; }
+
+/* Match useCompactChapters, including before the client renders the compact cards. */
+@media (max-width: 767px), (hover: none) and (pointer: coarse), (prefers-reduced-motion: reduce) {
+  .hero-track, .conduit-track { height: auto; }
+  .hero-track > div, .conduit-track .conduit-stage { position: relative; top: auto; }
+}
+
 .conduit-stage {
   position: relative;
   height: 100vh;

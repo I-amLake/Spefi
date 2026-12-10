@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ensureSmooth, prefersReducedMotion, syncScrollPosition } from "./smooth";
+import { trackProgress, useCompactChapters } from "./smooth";
 import type { ConduitHandle } from "./conduit-engine";
 
 const BEATS = [
@@ -18,63 +18,41 @@ const BEATS = [
 ];
 
 const METRICS = [
-  { value: "300+ Mbps", note: "Sustained 5G USB-C ceiling. Window scale 7, about an 8 MB local TCP window." },
+  { value: "300+ Mbps", note: "5G over USB-C. The Mac advertises a 256 KB upload window with window scaling." },
   { value: "32 KB", note: "Single-shot AOA bulk read buffer, parsed in memory." },
   { value: "0", note: "Wi-Fi networks or Developer Options required." },
   { value: "18d1:2d00", note: "Direct IOKit interface 0 bulk pipe. --adb stays a debug fallback." },
 ];
 
 export function ConduitChapter() {
-  const stageRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [band, setBand] = useState(0);
-  const [compact, setCompact] = useState(false);
+  const compact = useCompactChapters();
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    const stage = stageRef.current;
-    if (!canvas || !stage) return;
-    let handle: ConduitHandle | null = null;
-    let dead = false;
-    let trigger: { kill: () => void } | null = null;
-    const reduced = prefersReducedMotion();
-    const phone = window.matchMedia("(max-width: 767px)").matches;
-    setCompact(phone);
-    if (phone) return;
-
-    void (async () => {
-      await ensureSmooth();
-      const mod = await import("./conduit-engine");
-      if (dead) return;
-      handle = mod.mountConduit(canvas, reduced);
-      if (reduced) return;
-      const gsapMod = await import("gsap");
-      const st = await import("gsap/ScrollTrigger");
-      const ScrollTrigger = st.ScrollTrigger;
-      gsapMod.default.registerPlugin(ScrollTrigger);
-      trigger = ScrollTrigger.create({
-        trigger: stage,
-        start: "top top",
-        end: "+=280%",
-        pin: true,
-        scrub: 0.8,
-        invalidateOnRefresh: true,
-        onUpdate: (self) => {
-          handle?.setProgress(self.progress);
-          const next = self.progress < 0.25 ? 0 : self.progress < 0.5 ? 1 : self.progress < 0.75 ? 2 : 3;
-          setBand((current) => (current === next ? current : next));
-        },
-      });
-      ScrollTrigger.refresh();
-      syncScrollPosition();
-    })();
-
+    const track = trackRef.current;
+    if (compact || !canvas || !track) return;
+    let handle: ConduitHandle | undefined;
+    let disposed = false;
+    let progress = 0;
+    const stop = trackProgress(track, 0, (value) => {
+      progress = value;
+      handle?.setProgress(value);
+      setBand(Math.min(3, Math.floor(value * 4)));
+    });
+    void import("./conduit-engine").then(({ mountConduit }) => {
+      if (disposed) return;
+      handle = mountConduit(canvas, false);
+      handle.setProgress(progress);
+    }).catch((error) => console.warn("Path animation unavailable", error));
     return () => {
-      dead = true;
-      trigger?.kill();
+      disposed = true;
+      stop();
       handle?.destroy();
     };
-  }, []);
+  }, [compact]);
 
   if (compact) {
     return (
@@ -101,8 +79,8 @@ export function ConduitChapter() {
   }
 
   return (
-    <section id="path" className="scroll-mt-24">
-      <div ref={stageRef} className="conduit-stage">
+    <section ref={trackRef} id="path" className="conduit-track">
+      <div className="conduit-stage">
         <canvas ref={canvasRef} className="absolute inset-0" />
         <div
           className="conduit-fade pointer-events-none absolute inset-0"

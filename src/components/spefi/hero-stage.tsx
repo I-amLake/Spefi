@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ensureSmooth, prefersNativeScroll, prefersReducedMotion, syncScrollPosition } from "./smooth";
+import { trackProgress, useCompactChapters } from "./smooth";
 import { themeVars } from "./theme";
 
 const STAGES = [
@@ -88,8 +88,7 @@ function UsbMark() {
 export function HeroStage() {
   const [progress, setProgress] = useState(0);
   const [plugged, setPlugged] = useState(false);
-  const [scrub, setScrub] = useState(false);
-  const [compact, setCompact] = useState(false);
+  const compact = useCompactChapters();
   const busRef = useRef<HTMLCanvasElement>(null);
   const sparkRef = useRef<HTMLCanvasElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -293,15 +292,11 @@ export function HeroStage() {
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
-    if (prefersReducedMotion() || prefersNativeScroll()) {
-      setScrub(false);
-      setCompact(window.matchMedia("(max-width: 767px)").matches);
+    if (compact) {
       setProgress(1);
       setPlugged(true);
       return;
     }
-    let trigger: { kill: () => void; progress: number } | null = null;
-    let dead = false;
     const sync = (value: number) => {
       const next = poseAt(value);
       stateRef.current.mbps = next.mbps;
@@ -310,32 +305,8 @@ export function HeroStage() {
       setProgress((prev) => (Math.abs(prev - value) < 0.0015 ? prev : value));
       setPlugged((prev) => (prev === next.plugged ? prev : next.plugged));
     };
-    void (async () => {
-      await ensureSmooth();
-      if (dead) return;
-      const gsapMod = await import("gsap");
-      const st = await import("gsap/ScrollTrigger");
-      const ScrollTrigger = st.ScrollTrigger;
-      gsapMod.default.registerPlugin(ScrollTrigger);
-      trigger = ScrollTrigger.create({
-        trigger: track,
-        start: "top 88px",
-        end: "bottom bottom",
-        scrub: 1,
-        invalidateOnRefresh: true,
-        onUpdate: (self) => sync(self.progress),
-      });
-      ScrollTrigger.refresh();
-      syncScrollPosition();
-      ScrollTrigger.refresh();
-      sync(trigger.progress);
-      setScrub(true);
-    })();
-    return () => {
-      dead = true;
-      trigger?.kill();
-    };
-  }, []);
+    return trackProgress(track, 88, sync);
+  }, [compact]);
 
   return (
     <section className="relative px-4 pb-8 pt-24 sm:px-6 sm:pt-28">
@@ -352,8 +323,8 @@ export function HeroStage() {
           Direct AOA 2.0 USB-C tethering from Android to MacBook. Zero Wi-Fi needed, zero ADB, zero sleep drops.
         </p>
 
-        <div ref={trackRef} className={scrub && !compact ? "relative mt-14 h-[460vh]" : "relative mt-10 sm:mt-14"}>
-          <div className={scrub && !compact ? "sticky top-20" : ""}>
+        <div ref={trackRef} className="hero-track relative mt-10 sm:mt-14">
+          <div>
             <div className="grid min-w-0 items-end gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
               <div className="relative min-w-0" role="tablist" aria-label="Connection stages">
                 {!compact && (
