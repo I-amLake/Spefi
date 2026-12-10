@@ -24,6 +24,10 @@ final class Flow {
     var sndNxt: UInt32 = 0
     var peerWindow: UInt32 = 65535
     var sendBuf: [UInt8] = []
+    // nil when the phone uses the legacy wire format.
+    var uploadCredit: UInt32?
+    var uploadCapacity: UInt32 = 0
+    var receiveScale: UInt8 = 0
     var clientFin = false
     var serverFin = false
     var synAckSent = false
@@ -40,8 +44,8 @@ final class Flow {
 
 /// Userspace NAT. Apps on the Mac think they are talking to the real server.
 /// Each TCP flow becomes one spliced socket on the phone; UDP datagrams are
-/// framed the same way. Window scale 7 keeps the local window near 8 MB so a
-/// 300 Mbps 5G path is not capped by a 64 KB window.
+/// framed the same way. The upload window advances as the phone writes to
+/// the cellular socket, keeping congestion isolated to its own flow.
 final class NatEngine {
     let link: RelayLink
     var onOutgoingPacket: ((UInt8, [UInt8]) -> Void)?
@@ -124,13 +128,6 @@ final class NatEngine {
         return stopped
     }
 
-    private func buffersTooFull() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        for flow in flows.values where flow.sendBuf.count > 1_000_000 { return true }
-        return false
-    }
-
     private func sweepFlows() {
         let effects = mutate { effects in
             let now = Date()
@@ -194,8 +191,24 @@ final class NatEngine {
                 phoneTxBytes = tx
             }
         case SpefiProto.tcpOpenOk:
-            guard let flow = byId[frame.id], !flow.udp else { return }
+            guard let flow = byId[frame.id], flow.opening else { return }
+            if frame.payload.count == 4 {
+                let capacity = read32(frame.payload, 0)
+                if capacity > 0 {
+                    flow.uploadCapacity = capacity
+                    flow.uploadCredit = capacity
+                }
+            }
             sendSynAck(flow, effects: &effects)
+        case SpefiProto.tcpUploadCredit:
+            guard let flow = byId[frame.id], let credit = flow.uploadCredit,
+                  frame.payload.count == 4, !flow.clientFin else { return }
+            let previousWindow = uploadWindow(flow)
+            let returned = min(read32(frame.payload, 0), flow.uploadCapacity - credit)
+            flow.uploadCredit = credit + returned
+            if uploadWindow(flow) > previousWindow {
+                sendAck(flow, effects: &effects)
+            }
         case SpefiProto.tcpOpenFail:
             guard let flow = byId[frame.id] else { return }
             effects.packets.append((flow.key.af, rstPacket(flow)))
@@ -213,6 +226,11 @@ final class NatEngine {
             }
         case SpefiProto.tcpClose:
             guard let flow = byId[frame.id] else { return }
+            if frame.payload.first == 1 {
+                effects.packets.append((flow.key.af, rstPacket(flow)))
+                drop(flow)
+                return
+            }
             if !flow.serverFin {
                 flow.serverFin = true
                 if flow.synAckSent { sendFin(flow, effects: &effects) }
@@ -303,12 +321,16 @@ final class NatEngine {
             flow.opening = true
             flow.clientNext = seq &+ 1
             flow.ourIsn = UInt32.random(in: 1...UInt32.max - 2)
-            flow.peerScale = parseScale(segment, dataOff: dataOff)
-            flow.peerWindow = UInt32(window) << UInt32(flow.peerScale)
+            if let scale = parseScale(segment, dataOff: dataOff) {
+                flow.peerScale = scale
+                flow.receiveScale = 7
+            }
+            flow.peerWindow = UInt32(window)
             if flow.peerWindow == 0 { flow.peerWindow = 65535 }
             flows[key] = flow
             byId[flow.id] = flow
-            effects.frames.append((SpefiProto.tcpOpen, flow.id, endpointPayload(af: af, addr: dst, port: dstPort)))
+            let endpoint = endpointPayload(af: af, addr: dst, port: dstPort)
+            effects.frames.append((SpefiProto.tcpOpen, flow.id, endpoint + [SpefiProto.uploadCreditCapability]))
             return
         }
 
@@ -329,13 +351,16 @@ final class NatEngine {
         }
         if !flow.synAckSent { return }
         if !payload.isEmpty {
-            if seq == flow.clientNext {
+            let count = UInt32(payload.count)
+            if !flow.clientFin, seq == flow.clientNext, count <= (flow.uploadCredit ?? .max) {
                 effects.frames.append((SpefiProto.tcpData, flow.id, payload))
-                flow.clientNext &+= UInt32(payload.count)
-                sendAck(flow, effects: &effects)
-            } else if Int32(bitPattern: seq &- flow.clientNext) < 0 {
-                sendAck(flow, effects: &effects)
+                flow.clientNext &+= count
+                if let credit = flow.uploadCredit {
+                    flow.uploadCredit = credit - count
+                }
             }
+            // A duplicate segment or zero-window probe still needs an ACK.
+            sendAck(flow, effects: &effects)
         }
         if flags & 0x01 != 0 {
             let finSeq = seq &+ UInt32(payload.count)
@@ -378,7 +403,7 @@ final class NatEngine {
         flow.opening = false
         flow.sndUna = flow.ourIsn
         flow.sndNxt = flow.ourIsn &+ 1
-        let options = synOptions()
+        let options = synOptions(scale: flow.receiveScale)
         let packet = tcpPacket(
             flow: flow,
             seq: flow.ourIsn,
@@ -429,18 +454,16 @@ final class NatEngine {
         tcpPacket(flow: flow, seq: flow.sndNxt, ack: flow.clientNext, flags: 0x14, payload: [], options: [])
     }
 
-    private func synOptions() -> [UInt8] {
+    private func synOptions(scale: UInt8) -> [UInt8] {
         let mss: UInt16 = 1240
-        return [
-            2, 4, UInt8(mss >> 8), UInt8(mss & 0xFF),
-            1,
-            3, 3, 7,
-            1, 1,
-            4, 2,
-        ]
+        var options: [UInt8] = [2, 4, UInt8(mss >> 8), UInt8(mss & 0xFF)]
+        if scale > 0 {
+            options += [1, 3, 3, scale]
+        }
+        return options + [1, 1, 4, 2]
     }
 
-    private func parseScale(_ tcp: [UInt8], dataOff: Int) -> UInt8 {
+    private func parseScale(_ tcp: [UInt8], dataOff: Int) -> UInt8? {
         var i = 20
         while i < dataOff && i < tcp.count {
             let kind = tcp[i]
@@ -450,11 +473,16 @@ final class NatEngine {
             let len = Int(tcp[i + 1])
             if len < 2 || i + len > dataOff { break }
             if kind == 3 && len == 3 && i + 2 < tcp.count {
-                return tcp[i + 2]
+                return min(tcp[i + 2], 14)
             }
             i += len
         }
-        return 0
+        return nil
+    }
+
+    private func uploadWindow(_ flow: Flow, syn: Bool = false) -> UInt16 {
+        let bytes = min(flow.uploadCredit ?? .max, 256 * 1024)
+        return UInt16(clamping: bytes >> (syn ? 0 : flow.receiveScale))
     }
 
     private func tcpPacket(flow: Flow, seq: UInt32, ack: UInt32, flags: UInt8, payload: [UInt8], options: [UInt8]) -> [UInt8] {
@@ -464,12 +492,12 @@ final class NatEngine {
         let dstPort = flow.key.srcPort
         if flow.key.af == 6 {
             return build6(proto: 6, src: src, dst: dst, segment: tcpSegment(
-                srcPort: srcPort, dstPort: dstPort, seq: seq, ack: ack, flags: flags, payload: payload, options: options,
+                srcPort: srcPort, dstPort: dstPort, seq: seq, ack: ack, flags: flags, window: uploadWindow(flow, syn: flags & 0x02 != 0), payload: payload, options: options,
                 checksum: { tcp in tcpChecksum6(src: src, dst: dst, tcp: tcp) }
             ))
         }
         return build4(proto: 6, src: src, dst: dst, segment: tcpSegment(
-            srcPort: srcPort, dstPort: dstPort, seq: seq, ack: ack, flags: flags, payload: payload, options: options,
+            srcPort: srcPort, dstPort: dstPort, seq: seq, ack: ack, flags: flags, window: uploadWindow(flow, syn: flags & 0x02 != 0), payload: payload, options: options,
             checksum: { tcp in tcpChecksum4(src: src, dst: dst, tcp: tcp) }
         ))
     }
@@ -491,7 +519,7 @@ final class NatEngine {
     }
 
     private func tcpSegment(
-        srcPort: UInt16, dstPort: UInt16, seq: UInt32, ack: UInt32, flags: UInt8,
+        srcPort: UInt16, dstPort: UInt16, seq: UInt32, ack: UInt32, flags: UInt8, window: UInt16,
         payload: [UInt8], options: [UInt8], checksum: ([UInt8]) -> UInt16
     ) -> [UInt8] {
         let headerLen = 20 + options.count
@@ -502,8 +530,7 @@ final class NatEngine {
         put32(ack, &tcp, 8)
         tcp[12] = UInt8(headerLen / 4) << 4
         tcp[13] = flags
-        // Window scale is 7, so 2048 is 256 KB of upload in flight.
-        put16(2048, &tcp, 14)
+        put16(window, &tcp, 14)
         if !options.isEmpty { tcp.replaceSubrange(20..<20 + options.count, with: options) }
         if !payload.isEmpty { tcp.replaceSubrange(headerLen..<tcp.count, with: payload) }
         let c = checksum(tcp)

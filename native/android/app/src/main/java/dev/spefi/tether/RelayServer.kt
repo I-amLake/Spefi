@@ -72,7 +72,6 @@ class RelayServer(
                 client.receiveBufferSize = 512 * 1024
             } catch (_: Exception) {
             }
-            onMac(true)
             try {
                 serve(
                     { Protocol.readFrame(client.getInputStream()) },
@@ -92,7 +91,6 @@ class RelayServer(
     }
 
     fun serveConnection(nextFrame: () -> Protocol.Frame, output: OutputStream) {
-        onMac(true)
         try {
             serve(nextFrame, output) { true }
         } finally {
@@ -119,6 +117,7 @@ class RelayServer(
         val udp = ConcurrentHashMap<Int, UdpLeg>()
         val alive = AtomicBoolean(true)
         var remoteDisconnect = false
+        var linked = false
 
         fun flowCount() = tcp.size + udp.size
 
@@ -141,6 +140,8 @@ class RelayServer(
                         usbTxBytes.set(0)
                         onFlows(0)
                         writer.send(Protocol.HELLO_ACK, 0, byteArrayOf(0, Protocol.VERSION.toByte()))
+                        linked = true
+                        onMac(true)
                     } catch (_: Exception) {
                         failLink()
                     }
@@ -165,7 +166,9 @@ class RelayServer(
                         onRemoteDisconnect()
                         break
                     }
-                    Protocol.TCP_OPEN -> openTcp(frame.id, frame.payload, writer, tcp, alive, ::failLink, ::flowCount)
+                    Protocol.TCP_OPEN -> if (linked) {
+                        openTcp(frame.id, frame.payload, writer, tcp, alive, ::failLink, ::flowCount)
+                    }
                     Protocol.TCP_DATA -> {
                         val leg = tcp[frame.id] ?: continue
                         if (!leg.enqueue(frame.payload)) {
@@ -173,11 +176,16 @@ class RelayServer(
                         }
                     }
                     Protocol.TCP_CLOSE -> {
-                        val leg = tcp.remove(frame.id) ?: continue
-                        leg.finishOutput()
-                        onFlows(flowCount())
+                        if (frame.payload.firstOrNull() == 1.toByte()) {
+                            tcp.remove(frame.id)?.close()
+                            onFlows(flowCount())
+                        } else {
+                            tcp[frame.id]?.finishOutput()
+                        }
                     }
-                    Protocol.UDP_OPEN -> openUdp(frame.id, frame.payload, writer, udp, alive, ::failLink, ::flowCount)
+                    Protocol.UDP_OPEN -> if (linked) {
+                        openUdp(frame.id, frame.payload, writer, udp, alive, ::failLink, ::flowCount)
+                    }
                     Protocol.UDP_DATA -> udp[frame.id]?.send(frame.payload)
                     Protocol.UDP_CLOSE -> {
                         udp.remove(frame.id)?.close()
@@ -217,9 +225,20 @@ class RelayServer(
             }
             return
         }
+        val socket = Socket()
+        // Older peers send only the 19-byte endpoint and ignore upload credit.
+        val creditEnabled = payload.getOrNull(19) == Protocol.UPLOAD_CREDIT_CAPABILITY
+        val leg = TcpLeg(socket, alive, creditEnabled, onCredit = { bytes ->
+            writer.send(Protocol.TCP_UPLOAD_CREDIT, id, creditPayload(bytes))
+        }, onError = {
+            closeTcp(id, tcp, writer, alive, failLink, flowCount)
+        })
+        if (tcp.putIfAbsent(id, leg) != null) {
+            leg.close()
+            return
+        }
         Thread({
-            val socket = Socket()
-            var leg: TcpLeg? = null
+            var opened = false
             try {
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
@@ -227,22 +246,20 @@ class RelayServer(
                 socket.receiveBufferSize = 1024 * 1024
                 cellular.bind(socket)
                 socket.connect(InetSocketAddress(host, port), 12_000)
-                val created = TcpLeg(socket, alive) {
-                    closeTcp(id, tcp, writer, alive, failLink, flowCount)
-                }
-                leg = created
-                tcp[id] = created
-                created.start(id)
+                if (!alive.get() || tcp[id] !== leg) return@Thread
+                val initialCredit = if (creditEnabled) creditPayload(UPLOAD_BUFFER_BYTES) else ByteArray(0)
                 try {
-                    writer.send(Protocol.TCP_OPEN_OK, id)
+                    writer.send(Protocol.TCP_OPEN_OK, id, initialCredit)
                 } catch (_: Exception) {
                     failLink()
                     return@Thread
                 }
+                opened = true
+                leg.start(id)
                 onFlows(flowCount())
                 val buf = ByteArray(12 * 1024)
                 val remote = socket.getInputStream()
-                while (alive.get()) {
+                while (alive.get() && !leg.closed) {
                     val n = remote.read(buf)
                     if (n < 0) break
                     if (n == 0) continue
@@ -256,31 +273,31 @@ class RelayServer(
                     }
                 }
             } catch (_: Exception) {
-                if (tcp[id] == null && alive.get()) {
-                    try {
-                        writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(2))
-                    } catch (_: Exception) {
-                        failLink()
-                    }
-                }
+                // The close in finally also wakes a writer blocked on the cellular socket.
             } finally {
-                tcp.remove(id)?.close()
-                leg?.close()
-                try {
-                    socket.close()
-                } catch (_: Exception) {
-                }
-                if (alive.get()) {
-                    try {
-                        writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(0))
-                    } catch (_: Exception) {
-                        failLink()
+                if (tcp.remove(id, leg)) {
+                    leg.close()
+                    if (alive.get()) {
+                        try {
+                            if (opened) {
+                                writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(0))
+                            } else {
+                                writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(2))
+                            }
+                        } catch (_: Exception) {
+                            failLink()
+                        }
                     }
+                    onFlows(flowCount())
+                } else {
+                    leg.close()
                 }
-                onFlows(flowCount())
             }
         }, "spefi-tcp-$id").start()
     }
+
+    private fun creditPayload(bytes: Int): ByteArray =
+        ByteArray(4).also { Protocol.write32(it, 0, bytes) }
 
     private fun closeTcp(
         id: Int,
@@ -339,29 +356,36 @@ class RelayServer(
     private class TcpLeg(
         private val socket: Socket,
         private val alive: AtomicBoolean,
+        private val creditEnabled: Boolean,
+        private val onCredit: (Int) -> Unit,
         private val onError: () -> Unit,
     ) {
-        // A photo is several MB. The old 256-slot queue reset the flow once the
-        // cellular uplink fell behind, which desktop apps report as "no internet".
         private val queue = LinkedBlockingQueue<ByteArray>()
-        private val space = Semaphore(4 * 1024 * 1024)
-        @Volatile private var closed = false
+        private val space = Semaphore(UPLOAD_BUFFER_BYTES)
+        private var outputFinished = false
+        @Volatile var closed = false
+            private set
 
         fun start(id: Int) {
             Thread({
                 try {
                     val out = socket.getOutputStream()
+                    var consumed = 0
                     while (alive.get() && !closed) {
                         val chunk = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
                         if (chunk.isEmpty()) {
-                            try {
-                                socket.shutdownOutput()
-                            } catch (_: Exception) {
-                            }
+                            socket.shutdownOutput()
                             break
                         }
-                        space.release(chunk.size)
                         out.write(chunk)
+                        space.release(chunk.size)
+                        if (creditEnabled && !closed) {
+                            consumed += chunk.size
+                            if (consumed >= CREDIT_BATCH_BYTES || queue.isEmpty()) {
+                                onCredit(consumed)
+                                consumed = 0
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                     if (!closed) onError()
@@ -369,35 +393,30 @@ class RelayServer(
             }, "spefi-tcp-w-$id").start()
         }
 
+        @Synchronized
         fun enqueue(data: ByteArray): Boolean {
-            if (closed) return false
+            if (closed || outputFinished) return false
             if (data.isEmpty()) return true
-            val got = try {
-                space.tryAcquire(data.size, 30, TimeUnit.SECONDS)
-            } catch (_: InterruptedException) {
-                false
-            }
-            if (!got) return false
-            if (closed || !queue.offer(data)) {
-                space.release(data.size)
-                return false
-            }
+            // The shared reader must always be free to handle control frames.
+            // With credits, a conforming peer never overfills this queue.
+            if (!space.tryAcquire(data.size)) return false
+            queue.add(data)
             return true
         }
 
+        @Synchronized
         fun finishOutput() {
-            if (!closed && !queue.offer(ByteArray(0))) {
-                try {
-                    socket.shutdownOutput()
-                } catch (_: Exception) {
-                }
+            if (!closed && !outputFinished) {
+                outputFinished = true
+                queue.add(ByteArray(0))
             }
         }
 
+        @Synchronized
         fun close() {
+            if (closed) return
             closed = true
             queue.clear()
-            space.release(4 * 1024 * 1024)
             try {
                 socket.close()
             } catch (_: Exception) {
@@ -485,5 +504,7 @@ class RelayServer(
 
     companion object {
         private const val TAG = "Spefi"
+        private const val UPLOAD_BUFFER_BYTES = 4 * 1024 * 1024
+        private const val CREDIT_BATCH_BYTES = 32 * 1024
     }
 }

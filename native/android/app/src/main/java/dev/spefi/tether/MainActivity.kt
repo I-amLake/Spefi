@@ -23,6 +23,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -67,6 +68,10 @@ class MainActivity : AppCompatActivity() {
     private var breath: ValueAnimator? = null
     private var updateGlow: ObjectAnimator? = null
     private var pendingUpdate: AppUpdate.Offer? = null
+    private var updateCheckRunning = false
+    private var checkingUpdates = false
+    private var nextUpdateCheckAt = 0L
+    private val updateCheck = Runnable { checkForUpdate() }
     private val tinters = HashMap<View, ValueAnimator>()
 
     private val permissionReceiver = object : BroadcastReceiver() {
@@ -100,30 +105,7 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         findViewById<MaterialButton>(R.id.toggle).setOnClickListener { toggle() }
-        val update = findViewById<MaterialButton>(R.id.update_button)
-        update.setOnClickListener { installUpdate() }
-        Thread {
-            val offer = try {
-                AppUpdate.check(this)
-            } catch (_: Exception) {
-                null
-            }
-            if (offer != null) {
-                runOnUiThread {
-                    pendingUpdate = offer
-                    update.visibility = View.VISIBLE
-                    update.text = if (offer.notes.isBlank()) "Update Spefi" else "Update Spefi"
-                    if (updateGlow == null) {
-                        updateGlow = ObjectAnimator.ofFloat(update, View.ALPHA, 1f, 0.55f).apply {
-                            duration = 900
-                            repeatMode = ValueAnimator.REVERSE
-                            repeatCount = ValueAnimator.INFINITE
-                            start()
-                        }
-                    }
-                }
-            }
-        }.start()
+        findViewById<MaterialButton>(R.id.update_button).setOnClickListener { installUpdate() }
 
         val bgSwitch = findViewById<MaterialSwitch>(R.id.bg_switch)
         bgSwitch.thumbTintList = ColorStateList(
@@ -171,10 +153,17 @@ class MainActivity : AppCompatActivity() {
         permissionRegistered = true
         bindService(Intent(this, TetherService::class.java), connection, Context.BIND_AUTO_CREATE)
         handler.post(tick)
+        checkingUpdates = true
+        renderUpdate()
+        scheduleUpdateCheck()
     }
 
     override fun onStop() {
         handler.removeCallbacks(tick)
+        checkingUpdates = false
+        handler.removeCallbacks(updateCheck)
+        updateGlow?.cancel()
+        updateGlow = null
         breath?.cancel()
         breath = null
         tinters.values.forEach { it.cancel() }
@@ -194,26 +183,61 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun scheduleUpdateCheck() {
+        if (!checkingUpdates || updateCheckRunning) return
+        val delay = (nextUpdateCheckAt - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
+        handler.postDelayed(updateCheck, delay)
+    }
+
+    private fun checkForUpdate() {
+        updateCheckRunning = true
+        Thread({
+            val result = runCatching { AppUpdate.check(applicationContext) }
+            handler.post {
+                updateCheckRunning = false
+                val refreshDelay = result.fold(
+                    onSuccess = { offer ->
+                        pendingUpdate = offer
+                        if (checkingUpdates) renderUpdate()
+                        5 * 60_000L
+                    },
+                    onFailure = { error ->
+                        Log.w("Spefi", "Update check failed; will retry", error)
+                        30_000L
+                    },
+                )
+                nextUpdateCheckAt = android.os.SystemClock.elapsedRealtime() + refreshDelay
+                scheduleUpdateCheck()
+            }
+        }, "spefi-update-check").start()
+    }
+
+    private fun renderUpdate() {
+        val button = findViewById<MaterialButton>(R.id.update_button)
+        if (pendingUpdate == null) {
+            updateGlow?.cancel()
+            updateGlow = null
+            button.visibility = View.GONE
+            return
+        }
+        button.visibility = View.VISIBLE
+        if (updateGlow == null) {
+            updateGlow = ObjectAnimator.ofFloat(button, View.ALPHA, 1f, 0.55f).apply {
+                duration = 900
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        }
+    }
+
     private fun installUpdate() {
         val offer = pendingUpdate ?: return
-        val button = findViewById<MaterialButton>(R.id.update_button)
-        button.isEnabled = false
-        button.text = "Downloading…"
-        Thread {
-            try {
-                AppUpdate.downloadAndInstall(this, offer)
-                runOnUiThread {
-                    button.isEnabled = true
-                    button.text = "Update Spefi"
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    button.isEnabled = true
-                    button.text = "Update Spefi"
-                    Toast.makeText(this, e.message ?: "Update failed", Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
+        try {
+            AppUpdate.openDownload(this, offer)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, R.string.update_browser_missing, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun toggle() {

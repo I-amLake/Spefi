@@ -9,4 +9,6 @@
     <string name="debug">Debug</string>
     <string name="debug_hide">Hide debug</string>
     <string name="adb_hint">Stop tether first</string>
+    <string name="update_spefi">Update Spefi</string>
+    <string name="update_browser_missing">Open the Spefi website in a browser to download the update.</string>
 </resources>

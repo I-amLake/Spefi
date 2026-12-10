@@ -142,7 +142,7 @@
                 android:fontFamily="sans-serif-medium"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="Update Spefi"
+                android:text="@string/update_spefi"
                 android:textAllCaps="false"
                 android:textColor="@color/ivory"
                 android:textSize="15sp"

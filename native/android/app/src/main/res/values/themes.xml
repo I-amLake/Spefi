@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Spefi" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.Spefi.Base" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/ivory</item>
         <item name="colorOnPrimary">@color/ink</item>
         <item name="colorSurface">@color/panel</item>
@@ -11,8 +11,9 @@
         <item name="android:windowBackground">@color/canvas</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
     </style>
+
+    <style name="Theme.Spefi" parent="Theme.Spefi.Base" />
 
     <style name="Theme.Spefi.Trampoline" parent="@android:style/Theme.Translucent.NoTitleBar">
         <item name="android:windowIsTranslucent">true</item>

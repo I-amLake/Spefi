@@ -19,6 +19,8 @@ enum SpefiProto {
     static let pong: UInt8 = 12
     static let disconnect: UInt8 = 13
     static let disconnectAck: UInt8 = 14
+    static let tcpUploadCredit: UInt8 = 15
+    static let uploadCreditCapability: UInt8 = 1
 }
 
 struct Frame {

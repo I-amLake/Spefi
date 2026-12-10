@@ -15,14 +15,15 @@ type Release = {
 const RELEASES: Release[] = [
   {
     version: "2.89",
-    title: "Steady Scrolling Through Path",
-    platforms: ["Website"],
+    title: "Responsive Tethering & Steady Scrolling",
+    platforms: ["macOS", "Android", "Website"],
     concise: [
-      "Path stays visible on the first visit, even while the animation loads",
-      "Opening a section or refreshing its link keeps scrolling at your usual speed",
+      "Slow uploads leave other connections and the Disconnect button responsive",
+      "Android retries update checks and shows Linked after the Mac handshake",
+      "Path stays visible as its animation loads, and scrolling keeps its usual speed",
     ],
     detailed:
-      "The page reserves space for the opening animation and Path from the first paint. Your browser handles wheel and trackpad input, and loading the animation no longer sends you back to the last section you clicked.",
+      "With both apps updated, the Mac adjusts each upload window as the phone writes to its cellular socket. Android also fixes notification permission, the Android 8.0 theme, and wake lock cleanup. The website reserves space for Path before the animation loads and uses the browser’s native wheel and trackpad scrolling.",
   },
   {
     version: "2.88",

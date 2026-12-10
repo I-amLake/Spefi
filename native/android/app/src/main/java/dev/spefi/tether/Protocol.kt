@@ -33,6 +33,8 @@ object Protocol {
     const val PONG: Int = 12
     const val DISCONNECT: Int = 13
     const val DISCONNECT_ACK: Int = 14
+    const val TCP_UPLOAD_CREDIT: Int = 15
+    const val UPLOAD_CREDIT_CAPABILITY: Byte = 1
 
     data class Frame(val type: Int, val id: Int, val payload: ByteArray)
 

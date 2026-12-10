@@ -1,15 +1,15 @@
 {
-  "version": "2.88",
+  "version": "2.89",
   "macos": {
-    "version": "2.88",
-    "build": 288,
+    "version": "2.89",
+    "build": 289,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Desktop apps can upload a photo without the tether resetting the connection."
+    "notes": "Spefi adjusts each upload to the speed of the phone’s cellular connection."
   },
   "android": {
-    "version": "2.86",
-    "versionCode": 286,
+    "version": "2.89",
+    "versionCode": 289,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Disconnect now reaches the phone before the USB pipe closes."
+    "notes": "Slow uploads no longer hold up link checks or other connections. Update checks retry automatically."
   }
 }

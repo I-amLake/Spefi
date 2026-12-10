@@ -69,6 +69,14 @@ class TetherService : Service() {
         }
     }
 
+    private val renewWakeLock = object : Runnable {
+        override fun run() {
+            val lock = wakeLock ?: return
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+            main.postDelayed(this, WAKE_LOCK_TIMEOUT_MS / 2)
+        }
+    }
+
     private val metricsTicker = object : Runnable {
         override fun run() {
             if (!started || remoteStopping) return
@@ -156,8 +164,9 @@ class TetherService : Service() {
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spefi:tether").apply {
             setReferenceCounted(false)
-            acquire()
+            acquire(WAKE_LOCK_TIMEOUT_MS)
         }
+        main.postDelayed(renewWakeLock, WAKE_LOCK_TIMEOUT_MS / 2)
         val filter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(detachReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -373,6 +382,7 @@ class TetherService : Service() {
             }
             detachRegistered = false
         }
+        main.removeCallbacks(renewWakeLock)
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         snapshot = Snapshot()
@@ -445,6 +455,7 @@ class TetherService : Service() {
     }
 
     companion object {
+        private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
         const val ACTION_STOP = "dev.spefi.tether.STOP"
         const val ACTION_USB_ACCESSORY_ATTACHED = "dev.spefi.tether.USB_ACCESSORY_ATTACHED"
         const val EXTRA_ADB = "dev.spefi.tether.ADB"
