@@ -502,7 +502,8 @@ final class NatEngine {
         put32(ack, &tcp, 8)
         tcp[12] = UInt8(headerLen / 4) << 4
         tcp[13] = flags
-        put16(65535, &tcp, 14)
+        // Window scale is 7, so 2048 is 256 KB of upload in flight.
+        put16(2048, &tcp, 14)
         if !options.isEmpty { tcp.replaceSubrange(20..<20 + options.count, with: options) }
         if !payload.isEmpty { tcp.replaceSubrange(headerLen..<tcp.count, with: payload) }
         let c = checksum(tcp)

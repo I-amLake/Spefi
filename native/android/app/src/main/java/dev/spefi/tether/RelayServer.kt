@@ -12,6 +12,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -222,8 +223,8 @@ class RelayServer(
             try {
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
-                socket.sendBufferSize = 256 * 1024
-                socket.receiveBufferSize = 256 * 1024
+                socket.sendBufferSize = 1024 * 1024
+                socket.receiveBufferSize = 1024 * 1024
                 cellular.bind(socket)
                 socket.connect(InetSocketAddress(host, port), 12_000)
                 val created = TcpLeg(socket, alive) {
@@ -340,7 +341,10 @@ class RelayServer(
         private val alive: AtomicBoolean,
         private val onError: () -> Unit,
     ) {
-        private val queue = LinkedBlockingQueue<ByteArray>(256)
+        // A photo is several MB. The old 256-slot queue reset the flow once the
+        // cellular uplink fell behind, which desktop apps report as "no internet".
+        private val queue = LinkedBlockingQueue<ByteArray>()
+        private val space = Semaphore(4 * 1024 * 1024)
         @Volatile private var closed = false
 
         fun start(id: Int) {
@@ -356,6 +360,7 @@ class RelayServer(
                             }
                             break
                         }
+                        space.release(chunk.size)
                         out.write(chunk)
                     }
                 } catch (_: Exception) {
@@ -367,11 +372,17 @@ class RelayServer(
         fun enqueue(data: ByteArray): Boolean {
             if (closed) return false
             if (data.isEmpty()) return true
-            return try {
-                queue.offer(data, 200, TimeUnit.MILLISECONDS)
-            } catch (_: Exception) {
+            val got = try {
+                space.tryAcquire(data.size, 30, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
                 false
             }
+            if (!got) return false
+            if (closed || !queue.offer(data)) {
+                space.release(data.size)
+                return false
+            }
+            return true
         }
 
         fun finishOutput() {
@@ -386,6 +397,7 @@ class RelayServer(
         fun close() {
             closed = true
             queue.clear()
+            space.release(4 * 1024 * 1024)
             try {
                 socket.close()
             } catch (_: Exception) {
@@ -408,6 +420,8 @@ class RelayServer(
         private val socket = DatagramSocket(null).apply {
             reuseAddress = true
             soTimeout = 1500
+            receiveBufferSize = 256 * 1024
+            sendBufferSize = 256 * 1024
             cellular.bind(this)
             bind(InetSocketAddress(0))
         }
@@ -416,7 +430,7 @@ class RelayServer(
 
         fun start() {
             val t = Thread({
-                val buf = ByteArray(4096)
+                val buf = ByteArray(65535)
                 try {
                     while (alive.get()) {
                         if (System.nanoTime() - last > 45_000_000_000L) break

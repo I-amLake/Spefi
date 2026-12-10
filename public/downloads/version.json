@@ -1,10 +1,10 @@
 {
-  "version": "2.87",
+  "version": "2.88",
   "macos": {
-    "version": "2.87",
-    "build": 287,
+    "version": "2.88",
+    "build": 288,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Wi-Fi works as soon as USB tether disconnects."
+    "notes": "Desktop apps can upload a photo without the tether resetting the connection."
   },
   "android": {
     "version": "2.86",

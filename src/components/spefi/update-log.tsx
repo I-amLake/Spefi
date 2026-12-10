@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.88",
+    title: "Photo Uploads Keep the Link",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "ChatGPT, Grok, and other Mac apps can attach a photo without the tether closing the connection",
+      "The phone waits for the cellular uplink instead of resetting once a few hundred packets queue up",
+    ],
+    detailed:
+      "Image uploads are the first thing that outruns the cellular socket. The phone was keeping 256 chunks and then resetting the flow, which desktop apps show as no internet, while ordinary browsing never filled that queue. The relay now holds up to 4 MB and blocks until the uplink drains, and the Mac only has 256 KB of upload in flight so the push-back arrives before the connection dies. UDP replies up to 64 KB are no longer truncated.",
+  },
+  {
     version: "2.87",
     title: "Wi-Fi Returns Immediately",
     platforms: ["macOS", "Website"],
