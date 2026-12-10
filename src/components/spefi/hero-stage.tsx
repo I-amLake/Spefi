@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ensureSmooth, prefersNativeScroll, prefersReducedMotion } from "./smooth";
+import { ensureSmooth, prefersNativeScroll, prefersReducedMotion, syncScrollPosition } from "./smooth";
 import { themeVars } from "./theme";
 
 const STAGES = [
@@ -325,6 +325,8 @@ export function HeroStage() {
         invalidateOnRefresh: true,
         onUpdate: (self) => sync(self.progress),
       });
+      ScrollTrigger.refresh();
+      syncScrollPosition();
       ScrollTrigger.refresh();
       sync(trigger.progress);
       setScrub(true);

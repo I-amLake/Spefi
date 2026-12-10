@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ensureSmooth, prefersReducedMotion } from "./smooth";
+import { ensureSmooth, prefersReducedMotion, syncScrollPosition } from "./smooth";
 import type { ConduitHandle } from "./conduit-engine";
 
 const BEATS = [
@@ -66,6 +66,7 @@ export function ConduitChapter() {
         },
       });
       ScrollTrigger.refresh();
+      syncScrollPosition();
     })();
 
     return () => {

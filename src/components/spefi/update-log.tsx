@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "2.87",
+    title: "Wi-Fi Returns Immediately",
+    platforms: ["macOS", "Website"],
+    concise: [
+      "Disconnect Tether drops the /1 routes and DNS primary in the same moment, so Wi-Fi passes traffic without a wait",
+      "Path, Sandbox, and Source no longer leave scroll running too fast after a refresh",
+    ],
+    detailed:
+      "Route teardown now deletes any utun /1 or IPv6 prefix still in the table, clears the Spefi OverridePrimary service, and writes the live Wi-Fi or Ethernet service back into State:/Network/Global/IPv4 and DNS before flushing mDNSResponder. If Wi-Fi is still off, the dead utun primary is removed so turning Wi-Fi on wins immediately. On the site, those three nav links scroll through Lenis only. A hash reload snaps to the section after the pin spacers exist instead of lerping across the whole page.",
+  },
+  {
     version: "2.86",
     title: "Disconnect Reaches the Phone",
     platforms: ["macOS", "Android", "Website"],

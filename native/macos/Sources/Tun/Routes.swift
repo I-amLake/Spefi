@@ -48,10 +48,22 @@ final class RouteKeeper {
 
     func restore() {
         for args in installed.reversed() {
-            _ = runTool("/sbin/route", ["-n", "delete"] + args)
+            let result = runTool("/sbin/route", ["-n", "delete"] + args)
+            if result.0 != 0 {
+                var trimmed = args
+                if let idx = trimmed.firstIndex(of: "-interface"), idx + 1 < trimmed.count {
+                    trimmed.removeSubrange(idx...idx + 1)
+                }
+                if trimmed != args {
+                    _ = runTool("/sbin/route", ["-n", "delete"] + trimmed)
+                }
+            }
         }
         installed.removeAll()
+        sweepInterfaceRoutes()
         restoreDNS()
+        handPrimaryBack()
+        flushResolver()
     }
 
     private func addRoute(_ args: [String]) throws {
@@ -76,6 +88,135 @@ final class RouteKeeper {
         guard replacedDNS else { return }
         _ = shellScutil("remove State:/Network/Service/Spefi/DNS\nremove State:/Network/Service/Spefi/IPv4\nquit\n")
         replacedDNS = false
+    }
+
+    /// /1 routes and OverridePrimary keep Wi-Fi from winning until configd
+    /// happens to republish. Delete anything still pointing at this utun, put
+    /// the real service back as primary, and drop the resolver cache.
+    private func sweepInterfaceRoutes() {
+        for family in ["inet", "inet6"] {
+            let table = runTool("/usr/sbin/netstat", ["-rn", "-f", family]).1
+            for raw in table.split(separator: "\n") {
+                let cols = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+                guard cols.count >= 4, cols.last == ifname else { continue }
+                let dest = cols[0]
+                if family == "inet" {
+                    if dest == "0/1" {
+                        _ = runTool("/sbin/route", ["-n", "delete", "-net", "0.0.0.0", "-netmask", "128.0.0.0"])
+                    } else if dest == "128.0.0.0/1" {
+                        _ = runTool("/sbin/route", ["-n", "delete", "-net", "128.0.0.0", "-netmask", "128.0.0.0"])
+                    } else if dest == "default" {
+                        _ = runTool("/sbin/route", ["-n", "delete", "-inet", "default", "-interface", ifname])
+                    }
+                } else if dest.contains("/") {
+                    let parts = dest.split(separator: "/", maxSplits: 1).map(String.init)
+                    guard parts.count == 2 else { continue }
+                    _ = runTool("/sbin/route", ["-n", "delete", "-inet6", "-net", parts[0], "-prefixlen", parts[1], "-interface", ifname])
+                } else if dest == "default" {
+                    _ = runTool("/sbin/route", ["-n", "delete", "-inet6", "default", "-interface", ifname])
+                }
+            }
+        }
+    }
+
+    private func handPrimaryBack() {
+        let global = shellScutil("show State:/Network/Global/IPv4\nquit\n")
+        let primaryIf = scutilValue(global, "PrimaryInterface")
+        let primarySvc = scutilValue(global, "PrimaryService")
+        let globalDNS = shellScutil("show State:/Network/Global/DNS\nquit\n")
+        let stale = primaryIf == ifname || primarySvc == "Spefi" || globalDNS.contains(ifname)
+        guard stale || primaryIf == ifname else { return }
+
+        let wanted = defaultRouteInterface()
+        var fallback: (id: String, iface: String)?
+        var active: (id: String, iface: String)?
+        var match: (id: String, iface: String)?
+        for key in scutilList("State:/Network/Service/.*/IPv4") where !key.contains("/Spefi/") {
+            let show = shellScutil("show \(key)\nquit\n")
+            let iface = scutilValue(show, "InterfaceName") ?? ""
+            let router = scutilValue(show, "Router") ?? ""
+            if iface.isEmpty || iface == ifname || iface.hasPrefix("utun") || router.isEmpty { continue }
+            let bits = key.split(separator: "/").map(String.init)
+            guard bits.count >= 4 else { continue }
+            let candidate = (id: bits[3], iface: iface)
+            if iface == wanted {
+                match = candidate
+                break
+            }
+            if active == nil && interfaceIsActive(iface) { active = candidate }
+            if fallback == nil { fallback = candidate }
+        }
+
+        if let chosen = match ?? active ?? fallback {
+            let dns = shellScutil("show State:/Network/Service/\(chosen.id)/DNS\nquit\n")
+            var script = """
+            get State:/Network/Global/IPv4
+            d.remove PrimaryInterface
+            d.add PrimaryInterface \(chosen.iface)
+            d.remove PrimaryService
+            d.add PrimaryService \(chosen.id)
+            set State:/Network/Global/IPv4
+
+            """
+            if dns.contains("ServerAddresses") {
+                script += """
+                get State:/Network/Service/\(chosen.id)/DNS
+                set State:/Network/Global/DNS
+
+                """
+            }
+            script += "quit\n"
+            _ = shellScutil(script)
+            logTun("primary handed to \(chosen.iface) (\(chosen.id))")
+            return
+        }
+
+        _ = shellScutil("""
+        get State:/Network/Global/IPv4
+        d.remove PrimaryInterface
+        d.remove PrimaryService
+        set State:/Network/Global/IPv4
+        remove State:/Network/Global/DNS
+        quit
+
+        """)
+        logTun("cleared stale primary \(primaryIf ?? ifname); no live Wi-Fi service yet")
+    }
+
+    private func flushResolver() {
+        _ = runTool("/usr/bin/dscacheutil", ["-flushcache"])
+        _ = runTool("/usr/bin/killall", ["-HUP", "mDNSResponder"])
+        logTun("routes restored, resolver flushed off \(ifname)")
+    }
+
+    private func interfaceIsActive(_ iface: String) -> Bool {
+        runTool("/sbin/ifconfig", [iface]).1.contains("status: active")
+    }
+
+    private func defaultRouteInterface() -> String? {
+        let out = runTool("/sbin/route", ["-n", "get", "-inet", "default"]).1
+        for line in out.split(separator: "\n") {
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2 && parts[0] == "interface" && parts[1] != ifname { return parts[1] }
+        }
+        return nil
+    }
+
+    private func scutilList(_ pattern: String) -> [String] {
+        let out = shellScutil("list \(pattern)\nquit\n")
+        return out.split(separator: "\n").compactMap { line in
+            guard let eq = line.firstIndex(of: "=") else { return nil }
+            let key = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            return key.isEmpty ? nil : key
+        }
+    }
+
+    private func scutilValue(_ text: String, _ key: String) -> String? {
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2 && parts[0] == key && !parts[1].isEmpty { return parts[1] }
+        }
+        return nil
     }
 
     private func shellScutil(_ script: String) -> String {

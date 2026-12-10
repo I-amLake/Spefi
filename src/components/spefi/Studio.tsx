@@ -6,7 +6,7 @@ import { HeroStage } from "./hero-stage";
 import { Lab } from "./lab";
 import { Mark } from "./mark";
 import { SourceStudio } from "./source-studio";
-import { ensureSmooth } from "./smooth";
+import { ensureSmooth, scrollToSection } from "./smooth";
 import { initSound, isMuted, setMuted, playButtonClick } from "@/lib/soundFx";
 
 export function Studio() {
@@ -30,26 +30,25 @@ export function Studio() {
     if (!next) playButtonClick();
   }
 
-  function go(href: string) {
+  function go(event: { preventDefault: () => void }, href: string) {
+    event.preventDefault();
     playButtonClick();
     setMenu(false);
-    if (href.startsWith("#")) {
-      document.querySelector(href)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    if (href.startsWith("#")) scrollToSection(href);
   }
 
   return (
     <div className="min-h-[100svh] bg-void text-ink">
       <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-4 sm:px-6 sm:py-3">
-          <a href="#top" className="flex min-h-11 shrink-0 items-center gap-2 font-display text-lg tracking-tight text-ink" onClick={() => go("#top")}>
+          <a href="#top" className="flex min-h-11 shrink-0 items-center gap-2 font-display text-lg tracking-tight text-ink" onClick={(event) => go(event, "#top")}>
             <Mark />
             Spefi
           </a>
           <nav className="hidden items-center gap-1 text-sm text-steel md:flex" aria-label="Sections">
-            <a className="min-h-11 px-2 leading-[44px]" href="#path" onClick={() => playButtonClick()}>Path</a>
-            <a className="min-h-11 px-2 leading-[44px]" href="#sandbox" onClick={() => playButtonClick()}>Sandbox</a>
-            <a className="min-h-11 px-2 leading-[44px]" href="#source" onClick={() => playButtonClick()}>Source</a>
+            <a className="min-h-11 px-2 leading-[44px]" href="#path" onClick={(event) => go(event, "#path")}>Path</a>
+            <a className="min-h-11 px-2 leading-[44px]" href="#sandbox" onClick={(event) => go(event, "#sandbox")}>Sandbox</a>
+            <a className="min-h-11 px-2 leading-[44px]" href="#source" onClick={(event) => go(event, "#source")}>Source</a>
           </nav>
           <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
             <a className="hidden min-h-11 px-3 text-sm leading-[44px] text-steel md:inline" href="/github" target="_blank" rel="noopener noreferrer" onClick={() => playButtonClick()}>GitHub</a>
@@ -71,9 +70,9 @@ export function Studio() {
         </div>
         {menu && (
           <nav className="flex flex-col border-t px-2 py-1 md:hidden" style={{ borderColor: "var(--border-subtle)" }} aria-label="Sections">
-            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#path" onClick={() => go("#path")}>Path</a>
-            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#sandbox" onClick={() => go("#sandbox")}>Sandbox</a>
-            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#source" onClick={() => go("#source")}>Source</a>
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#path" onClick={(event) => go(event, "#path")}>Path</a>
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#sandbox" onClick={(event) => go(event, "#sandbox")}>Sandbox</a>
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#source" onClick={(event) => go(event, "#source")}>Source</a>
             <a className="min-h-11 px-3 leading-[44px] text-steel" href="/github" target="_blank" rel="noopener noreferrer" onClick={() => { playButtonClick(); setMenu(false); }}>GitHub</a>
           </nav>
         )}

@@ -1,10 +1,10 @@
 {
-  "version": "2.86",
+  "version": "2.87",
   "macos": {
-    "version": "2.86",
-    "build": 286,
+    "version": "2.87",
+    "build": 287,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Disconnect now reaches the phone before the USB pipe closes."
+    "notes": "Wi-Fi works as soon as USB tether disconnects."
   },
   "android": {
     "version": "2.86",
