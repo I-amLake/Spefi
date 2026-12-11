@@ -14,6 +14,17 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "3.1",
+    title: "Carrier Detection Goes Global",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "Carrier mode names major networks in the US, UK, India, and Japan, not only Airtel, Jio, and Vi",
+      "IPv6-first DNS stays on for Jio, Verizon, T-Mobile, Docomo, and Rakuten",
+    ],
+    detailed:
+      "The phone reads the operator name and MCC+MNC first, then search domains, then known prefixes. Recognized names include Verizon, T-Mobile, AT&T, US Cellular, Google Fi, EE, Vodafone, O2, Three, Docomo, au, SoftBank, Rakuten, plus the Indian networks. Carrier DNS still prefers the live resolvers and only reorders for IPv6-first networks.",
+  },
+  {
     version: "3.0",
     title: "Streaming, Carrier DNS & Dual Stack",
     platforms: ["macOS", "Android", "Website"],

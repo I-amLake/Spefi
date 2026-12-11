@@ -1,10 +1,10 @@
 {
-  "version": "3.0",
+  "version": "3.1",
   "macos": {
-    "version": "3.0",
-    "build": 300,
+    "version": "3.1",
+    "build": 301,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Dual-stack streaming with carrier DNS, a live carrier label, and optional TCP fallback for QUIC."
+    "notes": "Carrier mode names major networks in the US, UK, India, and Japan."
   },
   "android": {
     "version": "3.0",
