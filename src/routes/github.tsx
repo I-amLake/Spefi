@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { EngineeringGuide } from "@/components/spefi/engineering-guide";
+import { IntroSplash } from "@/components/spefi/intro-splash";
 import { Mark } from "@/components/spefi/mark";
 import { DownloadMenu } from "@/components/spefi/download-menu";
 import { ThemeToggle } from "@/components/spefi/theme-toggle";
@@ -47,6 +48,7 @@ function GithubPage() {
 
   return (
     <div className="min-h-[100svh] bg-void text-ink">
+      <IntroSplash />
       <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3 sm:px-6 sm:py-3">
           <a href="/" className="flex min-h-11 items-center gap-2 font-display text-lg tracking-tight text-ink">

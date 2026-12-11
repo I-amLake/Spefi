@@ -77,7 +77,7 @@ function poseAt(progress: number): Pose {
 
 function UsbMark() {
   return (
-    <svg viewBox="0 0 54 22" className="mx-2 inline-block h-[0.62em] w-[1.5em] align-[-0.08em]" aria-hidden="true">
+    <svg width={54} height={22} viewBox="0 0 54 22" className="mx-2 inline-block h-[0.62em] w-[1.5em] align-[-0.08em]" aria-hidden="true">
       <rect x="1" y="1" width="52" height="20" rx="10" fill="var(--color-well)" stroke="var(--border-strong)" />
       <rect x="8" y="7" width="16" height="8" rx="4" fill="var(--copper)" />
       <rect x="30" y="7" width="16" height="8" rx="4" fill="var(--sapphire)" />

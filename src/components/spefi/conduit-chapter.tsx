@@ -111,7 +111,7 @@ export function ConduitChapter() {
 
 function Schematic({ on }: { on: boolean }) {
   return (
-    <svg className={on ? "schematic on h-10 w-28" : "schematic h-10 w-28"} viewBox="0 0 120 36" aria-hidden="true">
+    <svg width={112} height={40} className={on ? "schematic on h-10 w-28" : "schematic h-10 w-28"} viewBox="0 0 120 36" aria-hidden="true">
       <path d="M2 18 H118" fill="none" stroke="var(--copper)" strokeWidth="1.5" />
       <path d="M2 26 H80" fill="none" stroke="var(--sapphire)" strokeWidth="1.5" />
     </svg>
