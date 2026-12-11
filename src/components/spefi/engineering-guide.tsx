@@ -266,6 +266,28 @@ export function EngineeringGuide() {
           build.sh compiles aoa.c with clang and links spefi-tun with -import-objc-header Sources/Tun/aoa.h -framework IOKit -framework CoreFoundation. The menu-bar target does not link IOKit. The icon is drawn by DrawIcon.swift into AppIcon.icns. macOS 14 or later, Apple Silicon only. First launch of an ad-hoc app is right-click, Open. The icon is in the menu bar, not the Dock.
         </p>
       </section>
+
+      <section id="wire">
+        <p className="stamp">v3.05</p>
+        <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">Wire frames, routes, and the scheduler.</h2>
+        <div className="mt-4 max-w-3xl space-y-4 text-sm leading-relaxed text-steel sm:text-base">
+          <p>
+            Every frame is a big-endian length, then a type byte, a 4-byte connection id, then the payload. Opcodes 1 through 12 are hello, hello ack, TCP open, open ok, open fail, TCP data, TCP close, UDP open, UDP data, UDP close, ping, and pong. v2.8 added 13 DISCONNECT and 14 DISCONNECT_ACK so the Mac can tell the phone to stop before the USB pipe closes. v2.89 added 15 TCP_UPLOAD_CREDIT: the phone returns credit after it writes to the cellular socket, and the Mac’s advertised window follows that credit, capped at 256 KB. v3.0 added 16 DNS_CONFIG so the phone can push carrier resolvers after the link is up.
+          </p>
+          <p className="break-all font-mono text-xs leading-7 text-sapphire">
+            TCP_DATA 00 00 00 15 06 00 00 00 2A … · UDP_DATA 00 00 00 19 09 … · PING 00 00 00 05 0B 00 00 00 00 · CREDIT type 0F · DNS type 10
+          </p>
+          <p>
+            The utun address is 10.66.66.1/32 and fd66:66::1/128. Default coverage is two IPv4 /1 routes and two IPv6 /1 routes, plus an scutil DNS override. The interface MTU is 1400. TCP MSS is clamped to 1348 on IPv4 and 1328 on IPv6. Oversized UDP gets an ICMP packet-too-big so path MTU discovery finishes instead of dropping silently. `--block-quic` answers UDP port 443 with port unreachable so a broken QUIC stack falls back to TCP.
+          </p>
+          <p>
+            Android’s FrameWriter is a priority queue plus deficit round-robin. Control frames, DNS, DRM licenses, and short manifest chunks drain before a 4K burst. Each bulk flow gets a 32 KB quantum and is capped at 512 KB queued, so one stream cannot fill the cable.
+          </p>
+          <p>
+            Carrier names do not come from TelephonyManager. CellularBinder reads ConnectivityManager link properties: search-domain labels first, then a bitwise CIDR match on the phone’s addresses and DNS servers. Recognized ranges cover major networks in the US, UK, India, and Japan. An unknown network keeps the phone’s live DNS and does not invent a public resolver. The Mac accepts the label only if it is short and made of letters, digits, space, and a few punctuation marks, so a bad string cannot land in the menu bar.
+          </p>
+        </div>
+      </section>
     </div>
   );
 }

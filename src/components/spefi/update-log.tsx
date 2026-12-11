@@ -12,7 +12,7 @@ type Release = {
   detailed: string;
 };
 
-const RELEASES: Release[] = [
+export const RELEASES: Release[] = [
   {
     version: "3.05",
     title: "Carrier Labels & DNS Fixes",
@@ -404,5 +404,71 @@ export function UpdateLog() {
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+export function VersionArchive() {
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState(RELEASES[0].version);
+  const needle = query.trim().toLowerCase();
+  const matches = RELEASES.filter((release) => {
+    if (!needle) return true;
+    const hay = `${release.version} ${release.title} ${release.concise.join(" ")} ${release.detailed}`.toLowerCase();
+    return hay.includes(needle);
+  });
+  const current = matches.find((release) => release.version === selected) ?? matches[0];
+
+  return (
+    <section id="archive" className="mt-16">
+      <p className="stamp">Archive</p>
+      <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">Every release, from 3.05 back to 1.0.</h2>
+      <p className="mt-4 max-w-3xl text-sm leading-relaxed text-steel sm:text-base">
+        The cause, the behavior, and which side of the cable changed. Search a version, a file, or a symptom.
+      </p>
+      <input
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="Search versions"
+        className="mt-5 w-full max-w-md rounded-full border bg-well px-4 py-2 text-sm text-ink"
+        style={{ borderColor: "var(--border-default)" }}
+        aria-label="Search the version archive"
+      />
+      <div className="mt-4 grid gap-3 lg:grid-cols-[16rem_1fr]">
+        <div className="flex max-h-[32rem] flex-col gap-1 overflow-y-auto rounded-card border bg-panel p-2" style={{ borderColor: "var(--border-subtle)" }}>
+          {matches.map((release) => (
+            <button
+              key={release.version}
+              type="button"
+              onClick={() => {
+                setSelected(release.version);
+                playSelectItem();
+              }}
+              className={`rounded-inner px-3 py-2 text-left text-xs ${current?.version === release.version ? "bg-well text-ink" : "text-steel"}`}
+            >
+              <span className="font-mono">v{release.version}</span>
+              <span className="mt-1 block">{release.title}</span>
+            </button>
+          ))}
+          {matches.length === 0 && <p className="px-3 py-4 text-sm text-dim">No release matches that search.</p>}
+        </div>
+        {current && (
+          <article className="rounded-card border bg-panel p-5" style={{ borderColor: "var(--border-subtle)" }}>
+            <p className="font-mono text-xs text-dim">v{current.version}</p>
+            <h3 className="mt-2 font-display text-2xl text-ink">{current.title}</h3>
+            <div className="mt-3">
+              <Badges platforms={current.platforms} />
+            </div>
+            <ul className="mt-4 space-y-2 text-sm text-steel">
+              {current.concise.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            <p className="mt-4 border-t pt-4 text-sm leading-relaxed text-steel" style={{ borderColor: "var(--border-subtle)" }}>
+              {current.detailed}
+            </p>
+          </article>
+        )}
+      </div>
+    </section>
   );
 }

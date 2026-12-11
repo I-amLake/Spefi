@@ -6,6 +6,7 @@ import { IntroSplash } from "@/components/spefi/intro-splash";
 import { Mark } from "@/components/spefi/mark";
 import { DownloadMenu } from "@/components/spefi/download-menu";
 import { ThemeToggle } from "@/components/spefi/theme-toggle";
+import { VersionArchive } from "@/components/spefi/update-log";
 import { initSound, isMuted, setMuted, playButtonClick } from "@/lib/soundFx";
 
 export const Route = createFileRoute("/github")({
@@ -96,6 +97,7 @@ function GithubPage() {
         </section>
 
         <EngineeringGuide />
+        <VersionArchive />
 
         <section className="mt-16">
           <p className="stamp">Build</p>

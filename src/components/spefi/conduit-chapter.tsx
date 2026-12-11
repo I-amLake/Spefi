@@ -5,23 +5,23 @@ import type { ConduitHandle } from "./conduit-engine";
 const BEATS = [
   {
     title: "Wi-Fi off. Still online.",
-    body: "macOS opens a utun interface, then installs two IPv4 /1 routes and a global DNS override to 1.1.1.1 and 8.8.8.8. The Wi-Fi service is never configured, so a dead radio cannot drop the path.",
+    body: "Turn the Mac’s Wi-Fi off. Spefi keeps the internet on the USB-C cable, so a dead radio cannot drop you. Hotspot and SOCKS5 proxy apps cannot do that.",
   },
   {
-    title: "Zero Developer Mode.",
-    body: "The Mac sends AOA requests 51, 52, and 53, drops that USB handle, and waits for the phone to return as 18d1:2d00 or 18d1:2d01. Only bulk interface 0 is claimed.",
+    title: "No Developer Options.",
+    body: "The phone stays a normal Android device. Spefi uses AOA 2.0, a direct USB mode. ADB is only an optional debug fallback, and it stays off unless you turn Developer Options on.",
   },
   {
-    title: "32 KB bulk. Zero drops.",
-    body: "AccessoryReader reads 32 KB at a time and parses frames in memory. A 4-byte read would discard the rest of the USB packet. The phone holds a specialUse foreground service, a partial wake lock, and sockets bound to TRANSPORT_CELLULAR.",
+    title: "5G, without the phone falling asleep.",
+    body: "The phone keeps a small ongoing notification and a wake lock, so locking the screen does not kill the link. Traffic uses the mobile network, not the phone’s Wi-Fi.",
   },
 ];
 
 const METRICS = [
-  { value: "300+ Mbps", note: "5G over USB-C. The Mac advertises a 256 KB upload window with window scaling." },
-  { value: "32 KB", note: "Single-shot AOA bulk read buffer, parsed in memory." },
-  { value: "0", note: "Wi-Fi networks or Developer Options required." },
-  { value: "18d1:2d00", note: "Direct IOKit interface 0 bulk pipe. --adb stays a debug fallback." },
+  { value: "300+ Mbps", note: "5G over one USB-C cable. Fast enough for 4K streaming and game downloads." },
+  { value: "Zero", note: "Wi-Fi networks or Developer Options. Plug in, allow the accessory once, and you are online." },
+  { value: "IPv4 + IPv6", note: "Dual-stack, plus Carrier DNS for major networks in the US, UK, India, and Japan." },
+  { value: "4K ready", note: "Fair scheduling keeps video and pages moving. Optional TCP fallback if QUIC misbehaves." },
 ];
 
 export function ConduitChapter() {

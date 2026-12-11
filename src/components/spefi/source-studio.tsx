@@ -97,9 +97,9 @@ export function SourceStudio() {
     <section id="source" className="scroll-mt-24 px-4 py-20 sm:px-6">
       <div className="mx-auto max-w-6xl">
         <p className="stamp">Source</p>
-        <h2 className="display mt-3 text-4xl text-ink sm:text-5xl">The instruments, open.</h2>
+        <h2 className="display mt-3 text-4xl text-ink sm:text-5xl">Read the code, one file at a time.</h2>
         <p className="mt-4 max-w-xl text-sm leading-relaxed text-steel sm:text-base">
-          Short notes for each file. The long version, every step of the cable, is on the GitHub page.
+          Plain notes for each file. The wire format, routing table, and full version history live on the GitHub page.
         </p>
         <div className="mt-6 flex gap-2 overflow-x-auto pb-1">
           {GROUPS.map((item) => (

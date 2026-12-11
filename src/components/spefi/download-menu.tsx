@@ -66,7 +66,17 @@ export function DownloadMenu() {
               <span className="font-mono text-[10px] font-medium text-void/70">{item.file}</span>
             </motion.a>
           ))}
-          <p className="max-w-[18rem] px-3 pt-1 text-[10px] leading-snug text-steel">
+          <a
+            href="/#setup"
+            onClick={() => {
+              playButtonClick();
+              setOpen(false);
+            }}
+            className="px-3 pt-1 text-[11px] leading-snug text-copper underline-offset-2 hover:underline"
+          >
+            First time installing? Read the Mac and Android setup.
+          </a>
+          <p className="max-w-[18rem] px-3 text-[10px] leading-snug text-steel">
             Self-signed open-source APK (not on Google Play). If Play Protect shows a warning, tap More details, then Install anyway.
           </p>
         </div>

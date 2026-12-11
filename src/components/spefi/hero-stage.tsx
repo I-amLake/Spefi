@@ -3,10 +3,10 @@ import { trackProgress, useCompactChapters } from "./smooth";
 import { themeVars } from "./theme";
 
 const STAGES = [
-  { kicker: "01", label: "PLUG IN", mbps: 0, density: 0 },
-  { kicker: "02", label: "REQ 51–53", mbps: 24, density: 0.22 },
-  { kicker: "03", label: "18D1:2D00", mbps: 96, density: 0.5 },
-  { kicker: "04", label: "UTUN LIVE", mbps: 312, density: 1 },
+  { kicker: "01", label: "Plug in", mbps: 0, density: 0 },
+  { kicker: "02", label: "AOA check", mbps: 24, density: 0.22 },
+  { kicker: "03", label: "USB mode", mbps: 96, density: 0.5 },
+  { kicker: "04", label: "Online", mbps: 312, density: 1 },
 ] as const;
 
 const MBPS_STOPS = STAGES.map((item) => item.mbps);
@@ -396,7 +396,7 @@ export function HeroStage() {
           </span>
         </h1>
         <p className="reveal mt-6 max-w-xl text-base leading-relaxed text-steel sm:text-lg">
-          Direct AOA 2.0 USB-C tethering from Android to MacBook. Zero Wi-Fi needed, zero ADB, zero sleep drops.
+          Direct 5G from your Android phone to your Mac, over one USB-C cable. No hotspot, no Wi-Fi, and no Developer Options. AOA 2.0 is the direct USB mode that makes that possible.
         </p>
 
         <div ref={trackRef} className="hero-track relative mt-10 sm:mt-14">
@@ -451,7 +451,7 @@ export function HeroStage() {
                   <canvas ref={sparkRef} className="spark-canvas h-11 w-full" />
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
-                  {["WI-FI: OFF", "ADB: OFF", "BUFFER: 32 KB"].map((chip) => (
+                  {["Wi-Fi off", "No Dev Options", "IPv4 + IPv6"].map((chip) => (
                     <span key={chip} className="rounded-full border px-2 py-1 font-mono text-[10px] text-steel" style={{ borderColor: "var(--border-default)" }}>
                       {chip}
                     </span>
@@ -464,7 +464,7 @@ export function HeroStage() {
               <canvas ref={busRef} className="bus-canvas h-full w-full touch-none" aria-label="Drag the USB-C plug to unplug the simulated cable" />
             </div>
             <p className="mt-3 max-w-sm text-xs leading-relaxed text-dim">
-              {compact ? "Every stage is live. Drag the plug and the routes drop." : "Scroll lights the next stage. Drag the plug and the routes drop."}
+              {compact ? "Every stage is live. Drag the plug and the connection drops." : "Scroll lights the next stage. Drag the plug and the connection drops."}
             </p>
           </div>
         </div>

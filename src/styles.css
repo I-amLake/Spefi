@@ -367,11 +367,21 @@ pre,
   to { transform: scaleX(1); }
 }
 
+@keyframes flow-slide {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(320%); }
+}
+
+.flow-slide {
+  animation: flow-slide 1.15s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .reveal,
   .schematic path,
   .beat,
-  .intro-bar {
+  .intro-bar,
+  .flow-slide {
     animation: none;
     transition: none;
     stroke-dashoffset: 0;

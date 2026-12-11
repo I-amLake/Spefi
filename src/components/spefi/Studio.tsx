@@ -6,6 +6,7 @@ import { HeroStage } from "./hero-stage";
 import { IntroSplash } from "./intro-splash";
 import { Lab } from "./lab";
 import { Mark } from "./mark";
+import { SetupGuide } from "./setup-guide";
 import { SourceStudio } from "./source-studio";
 import { scrollToSection } from "./smooth";
 import { initSound, isMuted, setMuted, playButtonClick } from "@/lib/soundFx";
@@ -55,6 +56,7 @@ export function Studio() {
             Spefi
           </a>
           <nav className="hidden items-center gap-1 text-sm text-steel md:flex" aria-label="Sections">
+            <a className="min-h-11 px-2 leading-[44px]" href="#setup" onClick={(event) => go(event, "#setup")}>Setup</a>
             <a className="min-h-11 px-2 leading-[44px]" href="#path" onClick={(event) => go(event, "#path")}>Path</a>
             <a className="min-h-11 px-2 leading-[44px]" href="#sandbox" onClick={(event) => go(event, "#sandbox")}>Sandbox</a>
             <a className="min-h-11 px-2 leading-[44px]" href="#source" onClick={(event) => go(event, "#source")}>Source</a>
@@ -79,6 +81,7 @@ export function Studio() {
         </div>
         {menu && (
           <nav className="flex flex-col border-t px-2 py-1 md:hidden" style={{ borderColor: "var(--border-subtle)" }} aria-label="Sections">
+            <a className="min-h-11 px-3 leading-[44px] text-steel" href="#setup" onClick={(event) => go(event, "#setup")}>Setup</a>
             <a className="min-h-11 px-3 leading-[44px] text-steel" href="#path" onClick={(event) => go(event, "#path")}>Path</a>
             <a className="min-h-11 px-3 leading-[44px] text-steel" href="#sandbox" onClick={(event) => go(event, "#sandbox")}>Sandbox</a>
             <a className="min-h-11 px-3 leading-[44px] text-steel" href="#source" onClick={(event) => go(event, "#source")}>Source</a>
@@ -88,13 +91,13 @@ export function Studio() {
       </header>
       <main id="top">
         <HeroStage />
+        <SetupGuide />
         <ConduitChapter />
         <Lab />
         <SourceStudio />
       </main>
       <footer className="overflow-x-clip px-4 pb-8 pt-16 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
-          <p className="text-sm text-dim">AOA 2.0 · interface 0 · utun · cellular</p>
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-end gap-4 border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
           <button
             type="button"
             onClick={toggleMute}
