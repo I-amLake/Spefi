@@ -14,7 +14,7 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
-    version: "3.1",
+    version: "3.01",
     title: "Carrier Detection Goes Global",
     platforms: ["macOS", "Android", "Website"],
     concise: [
