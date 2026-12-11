@@ -4,8 +4,13 @@ const compactQuery = "(max-width: 767px), (hover: none) and (pointer: coarse), (
 
 function subscribe(listener: () => void) {
   const query = window.matchMedia(compactQuery);
-  query.addEventListener("change", listener);
-  return () => query.removeEventListener("change", listener);
+  if (typeof query.addEventListener === "function") {
+    query.addEventListener("change", listener);
+    return () => query.removeEventListener("change", listener);
+  }
+  // Safari < 14 fallback
+  query.addListener(listener);
+  return () => query.removeListener(listener);
 }
 
 export function useCompactChapters() {
@@ -20,13 +25,13 @@ export function trackProgress(track: HTMLElement, start: number, update: (value:
     const distance = Math.max(1, rect.height - window.innerHeight + start);
     update(Math.min(1, Math.max(0, (start - rect.top) / distance)));
   };
-  const observer = new ResizeObserver(measure);
-  observer.observe(document.body);
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+  observer?.observe(document.body);
   window.addEventListener("scroll", measure, { passive: true });
   window.addEventListener("resize", measure);
   measure();
   return () => {
-    observer.disconnect();
+    observer?.disconnect();
     window.removeEventListener("scroll", measure);
     window.removeEventListener("resize", measure);
   };
@@ -37,5 +42,5 @@ export function scrollToSection(hash: string) {
   if (!node) return;
   const next = location.pathname + location.search + (hash === "#top" ? "" : hash);
   if (next !== location.pathname + location.search + location.hash) history.pushState(null, "", next);
-  node.scrollIntoView({ behavior: window.matchMedia(compactQuery).matches ? "instant" : "smooth" });
+  node.scrollIntoView({ behavior: window.matchMedia(compactQuery).matches ? "auto" : "smooth" });
 }

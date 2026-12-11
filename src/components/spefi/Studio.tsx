@@ -12,17 +12,35 @@ import { initSound, isMuted, setMuted, playButtonClick } from "@/lib/soundFx";
 export function Studio() {
   const [muted, setMutedState] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [introState, setIntroState] = useState<"show" | "fade" | "gone">("show");
 
   useEffect(() => {
     initSound();
     setMutedState(isMuted());
+
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let fadeTimer = 0;
+    let hideTimer = 0;
+    if (reduced) {
+      setIntroState("gone");
+    } else {
+      fadeTimer = window.setTimeout(() => setIntroState("fade"), 620);
+      hideTimer = window.setTimeout(() => setIntroState("gone"), 960);
+    }
+
     // Align deep links once after the compact layout has hydrated.
     const hash = location.hash;
-    if (!hash) return;
-    const frame = requestAnimationFrame(() => {
-      if (location.hash === hash) document.getElementById(hash.slice(1))?.scrollIntoView();
-    });
-    return () => cancelAnimationFrame(frame);
+    let frame = 0;
+    if (hash) {
+      frame = requestAnimationFrame(() => {
+        if (location.hash === hash) document.getElementById(hash.slice(1))?.scrollIntoView();
+      });
+    }
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+      if (frame) cancelAnimationFrame(frame);
+    };
   }, []);
 
   function toggleMute() {
@@ -41,6 +59,23 @@ export function Studio() {
 
   return (
     <div className="min-h-[100svh] bg-void text-ink">
+      {introState !== "gone" && (
+        <div
+          className={`intro-splash fixed inset-0 z-50 flex flex-col items-center justify-center bg-void ${introState === "fade" ? "intro-splash-fade" : ""}`}
+          aria-hidden="true"
+        >
+          <div className="flex items-center gap-3">
+            <span className="scale-125">
+              <Mark />
+            </span>
+            <span className="font-display text-2xl font-semibold tracking-tight text-ink">Spefi</span>
+          </div>
+          <p className="stamp mt-3">Direct USB-C 5G</p>
+          <div className="mt-5 h-[2px] w-32 overflow-hidden rounded-full bg-well">
+            <div className="intro-bar h-full w-full" />
+          </div>
+        </div>
+      )}
       <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-4 sm:px-6 sm:py-3">
           <a href="#top" className="flex min-h-11 shrink-0 items-center gap-2 font-display text-lg tracking-tight text-ink" onClick={(event) => go(event, "#top")}>

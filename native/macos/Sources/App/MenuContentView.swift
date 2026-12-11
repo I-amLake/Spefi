@@ -85,13 +85,45 @@ struct MenuContentView: View {
         )
         .frame(maxHeight: .infinity, alignment: .top)
         .background(void)
+        .overlay {
+            if model.showIntro {
+                ZStack {
+                    void
+                    VStack(spacing: 12) {
+                        Emblem()
+                            .scaleEffect(1.55)
+                            .padding(.bottom, 4)
+                        Text("Spefi")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(ink)
+                        Text("DIRECT USB-C 5G")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .tracking(1.6)
+                            .foregroundStyle(dim)
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.08))
+                            Capsule()
+                                .fill(LinearGradient(colors: [copper, sapphire], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: 112 * model.introProgress)
+                        }
+                        .frame(width: 112, height: 3)
+                        .padding(.top, 4)
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
         )
+        .onAppear {
+            model.playIntroIfNeeded()
+        }
         .onPreferenceChange(PanelContentHeight.self, perform: onHeightChange)
-        .onChange(of: model.adbFallback) { _ in
+        .onChange(of: model.adbFallback) { _, _ in
             model.refreshDevices()
         }
     }
@@ -139,6 +171,16 @@ struct MenuContentView: View {
                     .foregroundStyle(dim)
                 Spacer()
                 Text(model.ifaceName)
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+            }
+            HStack {
+                Text("CARRIER")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(dim)
+                Spacer()
+                Text(model.up && model.phoneLinked ? model.carrierName : "—")
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .foregroundStyle(ink)
                     .lineLimit(1)
@@ -318,6 +360,37 @@ struct MenuContentView: View {
                         .foregroundStyle(copper)
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("DNS")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(steel)
+                    HStack(spacing: 6) {
+                        ForEach(DnsMode.allCases, id: \.self) { mode in
+                            let selected = model.dnsMode == mode
+                            Button(mode.label) {
+                                model.dnsMode = mode
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(selected ? void : steel)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(selected ? sapphire : Color.white.opacity(0.06))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .disabled(model.up || model.busy)
+                        }
+                    }
+                    Text(model.dnsMode.hint)
+                        .font(.system(size: 10))
+                        .foregroundStyle(dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Toggle("Force TCP fallback for QUIC (UDP/443)", isOn: $model.blockQuic)
+                    .disabled(model.up || model.busy)
+                    .font(.system(size: 12))
+                    .tint(sapphire)
 
                 Toggle("ADB debug fallback (--adb)", isOn: $model.adbFallback)
                     .disabled(model.up || model.busy)

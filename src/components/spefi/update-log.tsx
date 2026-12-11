@@ -14,6 +14,19 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "3.0",
+    title: "Streaming, Carrier DNS & Dual Stack",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "Stream over IPv4 and IPv6, with optional Force TCP fallback for QUIC on UDP port 443",
+      "Carrier mode automatically adjusts DNS for Airtel 5G, Jio 5G, and Vi 5G when Spefi recognizes the network",
+      "Android gives DNS, DRM license requests, and manifests a chance to load during 4K downloads",
+      "Spefi has a new launch intro on all three platforms, plus new Android phone and MacBook illustrations and Safari fixes on the website",
+    ],
+    detailed:
+      "The Mac tunnel uses a 1,400-byte MTU, caps TCP MSS at 1,348 bytes for IPv4 and 1,328 for IPv6, and sends path MTU feedback for oversized UDP packets. Choose Carrier, 1.1.1.1, or 8.8.8.8 before connecting. Android uses network addresses and search domains to recognize the carrier. It prioritizes short bursts and uses deficit round-robin scheduling to share bandwidth among longer transfers.",
+  },
+  {
     version: "2.89",
     title: "Responsive Tethering & Steady Scrolling",
     platforms: ["macOS", "Android", "Website"],

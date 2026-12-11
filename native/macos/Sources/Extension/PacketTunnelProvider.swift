@@ -23,7 +23,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let dns = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
-        settings.mtu = 1280
+        settings.mtu = NSNumber(value: NatEngine.utunMtu)
 
         setTunnelNetworkSettings(settings) { error in
             if let error {

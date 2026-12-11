@@ -20,6 +20,7 @@ enum SpefiProto {
     static let disconnect: UInt8 = 13
     static let disconnectAck: UInt8 = 14
     static let tcpUploadCredit: UInt8 = 15
+    static let dnsConfig: UInt8 = 16
     static let uploadCreditCapability: UInt8 = 1
 }
 

@@ -11,4 +11,5 @@
     <string name="adb_hint">Stop tether first</string>
     <string name="update_spefi">Update Spefi</string>
     <string name="update_browser_missing">Open the Spefi website in a browser to download the update.</string>
+    <string name="intro_tagline">DIRECT USB-C 5G</string>
 </resources>

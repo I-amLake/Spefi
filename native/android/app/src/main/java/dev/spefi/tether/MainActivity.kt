@@ -129,6 +129,34 @@ class MainActivity : AppCompatActivity() {
             openBackgroundSettings(!isBackgroundAllowed())
         }
         syncBackgroundSwitch()
+        runIntroOverlay(savedInstanceState == null)
+    }
+
+    private fun runIntroOverlay(animate: Boolean) {
+        val overlay = findViewById<View>(R.id.intro_overlay) ?: return
+        val content = findViewById<View>(R.id.intro_content)
+        if (!animate || !ValueAnimator.areAnimatorsEnabled()) {
+            overlay.visibility = View.GONE
+            return
+        }
+        content?.alpha = 0f
+        content?.scaleX = 0.94f
+        content?.scaleY = 0.94f
+        content?.animate()
+            ?.alpha(1f)
+            ?.scaleX(1f)
+            ?.scaleY(1f)
+            ?.setDuration(260)
+            ?.setInterpolator(DecelerateInterpolator())
+            ?.start()
+        overlay.postDelayed({
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(280)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction { overlay.visibility = View.GONE }
+                .start()
+        }, 580)
     }
 
     override fun onResume() {

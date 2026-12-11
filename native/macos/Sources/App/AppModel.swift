@@ -3,6 +3,28 @@ import Darwin
 import Foundation
 import SwiftUI
 
+enum DnsMode: String, CaseIterable {
+    case carrier = "carrier"
+    case cloudflare = "cloudflare"
+    case google = "google"
+
+    var label: String {
+        switch self {
+        case .carrier: return "Carrier"
+        case .cloudflare: return "1.1.1.1"
+        case .google: return "8.8.8.8"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .carrier: return "Uses the phone’s DNS, with carrier profiles for Airtel, Jio, and Vi."
+        case .cloudflare: return "Uses Cloudflare dual-stack DNS (1.1.1.1 / 2606:4700:4700::1111)."
+        case .google: return "Uses Google dual-stack DNS (8.8.8.8 / 2001:4860::8888)."
+        }
+    }
+}
+
 enum AuthPersistence: String, CaseIterable {
     case session = "session"
     case forever = "forever"
@@ -205,14 +227,21 @@ final class AppModel: ObservableObject {
     @Published var up = false
     @Published var phoneLinked = false
     @Published var adbFallback = false
+    @Published var dnsMode: DnsMode = .carrier
+    @Published var blockQuic = false
     @Published var updateAvailable = false
     @Published var updateNotes = ""
     @Published var debugOpen = false
     private var updateDownload: URL?
     @Published var flows = 0
     @Published var ifaceName = "—"
+    @Published var carrierName = "—"
     @Published var recvPct = 0
     @Published var recvMbps = 0.0
+
+    @Published var showIntro = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    @Published var introProgress: CGFloat = 0
+    private var introStarted = false
 
     @Published var needsPasswordPrompt = false
     @Published var passwordInput = ""
@@ -245,6 +274,19 @@ final class AppModel: ObservableObject {
             queue: .main
         ) { _ in
             Self.sendStopSignal()
+        }
+    }
+
+    func playIntroIfNeeded() {
+        guard showIntro, !introStarted else { return }
+        introStarted = true
+        withAnimation(.easeOut(duration: 0.55)) {
+            introProgress = 1
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+            withAnimation(.easeOut(duration: 0.25)) {
+                self?.showIntro = false
+            }
         }
     }
 
@@ -350,6 +392,7 @@ final class AppModel: ObservableObject {
         up = false
         phoneLinked = false
         flows = 0
+        carrierName = "—"
         recvPct = 0
         recvMbps = 0.0
         busy = false
@@ -447,6 +490,8 @@ final class AppModel: ObservableObject {
                 deviceLine = "USB accessory. No Developer Options."
                 if reset { args.append("--reset") }
             }
+            args.append(contentsOf: ["--dns-mode", dnsMode.rawValue])
+            if blockQuic { args.append("--block-quic") }
             try launchHelper(arguments: args)
             busy = false
             up = true
@@ -498,6 +543,8 @@ final class AppModel: ObservableObject {
         if let name = json["ifname"] as? String, !name.isEmpty {
             ifaceName = name
         }
+        let carrier = json["carrier"] as? String ?? ""
+        carrierName = state == "up" && !carrier.isEmpty ? carrier : "—"
         if state == "error" {
             up = false
             phoneLinked = false

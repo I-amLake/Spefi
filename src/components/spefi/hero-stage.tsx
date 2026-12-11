@@ -137,10 +137,16 @@ export function HeroStage() {
     function onDown(event: PointerEvent) {
       const rect = canvas.getBoundingClientRect();
       const x = pointerX(event);
-      const head = 72 + plug * (rect.width - 144);
-      if (Math.abs(x - head) < 36) {
+      const left = 42;
+      const right = rect.width - 78;
+      const head = left + 26 + plug * Math.max(40, right - left - 30);
+      if (Math.abs(x - head) < 40) {
         dragging = true;
-        canvas.setPointerCapture(event.pointerId);
+        try {
+          canvas.setPointerCapture(event.pointerId);
+        } catch {
+          // Safari can throw on synthetic/touch pointer capture; safe to ignore.
+        }
       }
     }
 
@@ -148,7 +154,9 @@ export function HeroStage() {
       if (!dragging) return;
       const rect = canvas.getBoundingClientRect();
       const x = pointerX(event);
-      plug = Math.min(1, Math.max(0, (x - 72) / Math.max(1, rect.width - 144)));
+      const left = 42;
+      const right = rect.width - 78;
+      plug = Math.min(1, Math.max(0, (x - (left + 26)) / Math.max(40, right - left - 30)));
       vel = 0;
     }
 
@@ -170,36 +178,102 @@ export function HeroStage() {
       }
       ctx.clearRect(0, 0, w, h);
       const colors = themeVars();
-      const y = h * 0.58;
-      const left = 36;
-      const right = w - 36;
-      ctx.fillStyle = colors.panel;
-      round(ctx, left - 18, y - 34, 28, 68, 8);
-      ctx.fill();
-      ctx.strokeStyle = colors.line;
-      ctx.stroke();
-      ctx.fillStyle = colors.panel;
-      round(ctx, right - 10, y - 40, 26, 80, 6);
-      ctx.fill();
-      ctx.stroke();
+      const y = h * 0.6;
+      const left = 42;
+      const right = w - 78;
+      const isLive = plug > 0.85;
 
-      const head = left + 16 + plug * (right - left - 42);
+      // Android phone icon (left): chassis, side buttons, OLED screen, punch-hole camera, gesture pill, USB-C port
+      const phX = left - 26;
+      const phY = y - 36;
+      const phW = 40;
+      const phH = 72;
+      ctx.lineWidth = 1.25;
+      ctx.fillStyle = colors.panel;
+      ctx.strokeStyle = colors.line;
+      round(ctx, phX, phY, phW, phH, 9);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = colors.line;
+      round(ctx, phX - 2, phY + 14, 2, 10, 1);
+      ctx.fill();
+      round(ctx, phX - 2, phY + 28, 2, 7, 1);
+      ctx.fill();
+      ctx.fillStyle = colors.well;
+      round(ctx, phX + 3.5, phY + 4.5, phW - 7, phH - 9, 6);
+      ctx.fill();
+      if (isLive) {
+        ctx.fillStyle = colors.copper;
+        ctx.globalAlpha = 0.22;
+        round(ctx, phX + 6, phY + 18, phW - 12, 14, 3);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = colors.dim;
+      ctx.beginPath();
+      ctx.arc(phX + phW / 2, phY + 9, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = colors.dim;
+      round(ctx, phX + phW / 2 - 7, phY + phH - 8.5, 14, 2, 1);
+      ctx.fill();
+      ctx.fillStyle = colors.dim;
+      round(ctx, phX + phW - 1, y - 5, 3, 10, 1.5);
+      ctx.fill();
+
+      // MacBook icon (right): open display lid with camera notch + tapered aluminum base deck + USB-C port
+      const mbX = right + 2;
+      const mbW = 66;
+      const screenH = 44;
+      const screenY = y - 34;
+      ctx.fillStyle = colors.panel;
+      ctx.strokeStyle = colors.line;
+      round(ctx, mbX + 4, screenY, mbW - 8, screenH, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = colors.well;
+      round(ctx, mbX + 7, screenY + 3, mbW - 14, screenH - 7, 3.5);
+      ctx.fill();
+      if (isLive) {
+        ctx.fillStyle = colors.sapphire;
+        ctx.globalAlpha = 0.2;
+        round(ctx, mbX + 10, screenY + 11, mbW - 20, screenH - 20, 2.5);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = colors.panel;
+      round(ctx, mbX + mbW / 2 - 6, screenY + 2.5, 12, 4, 1.5);
+      ctx.fill();
+      const baseY = screenY + screenH - 1;
+      ctx.fillStyle = colors.panel;
+      ctx.strokeStyle = colors.line;
+      round(ctx, mbX - 4, baseY, mbW + 8, 8, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = colors.dim;
+      round(ctx, mbX + mbW / 2 - 7, baseY + 1.5, 14, 2, 1);
+      ctx.fill();
+      ctx.fillStyle = colors.dim;
+      round(ctx, mbX - 5, y - 5, 3, 10, 1.5);
+      ctx.fill();
+
+      const cableStart = phX + phW + 2;
+      const head = cableStart + 10 + plug * Math.max(40, mbX - 6 - (cableStart + 10));
       ctx.strokeStyle = colors.well;
       ctx.lineWidth = 14;
       ctx.lineCap = "round";
       ctx.beginPath();
-      ctx.moveTo(left + 8, y);
+      ctx.moveTo(cableStart, y);
       ctx.lineTo(head, y);
       ctx.stroke();
       ctx.strokeStyle = colors.copper;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(left + 8, y - 3);
+      ctx.moveTo(cableStart, y - 3);
       ctx.lineTo(head - 8, y - 3);
       ctx.stroke();
       ctx.strokeStyle = colors.sapphire;
       ctx.beginPath();
-      ctx.moveTo(left + 8, y + 3);
+      ctx.moveTo(cableStart, y + 3);
       ctx.lineTo(head - 8, y + 3);
       ctx.stroke();
 
@@ -214,7 +288,7 @@ export function HeroStage() {
           const packet = packets[i];
           packet.t += 0.004 + density * 0.012;
           if (packet.t > 1) packet.t -= 1;
-          const x = left + 12 + packet.t * (head - left - 24);
+          const x = cableStart + 4 + packet.t * Math.max(10, head - cableStart - 16);
           ctx.fillStyle = packet.amber ? colors.copperCore : colors.sapphireCore;
           ctx.beginPath();
           ctx.arc(x, y + (packet.amber ? -3 : 3), 2.2, 0, Math.PI * 2);
@@ -224,22 +298,24 @@ export function HeroStage() {
 
       ctx.fillStyle = colors.dim;
       ctx.font = "11px JetBrains Mono, ui-monospace, monospace";
-      ctx.fillText("ANDROID", left - 18, y - 46);
-      ctx.fillText("MACBOOK", right - 54, y - 52);
+      ctx.fillText("ANDROID", phX - 2, phY - 10);
+      ctx.fillText("MACBOOK", mbX + 4, screenY - 10);
       raf = requestAnimationFrame(draw);
     }
 
     resize();
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointermove", onMove);
-    canvas.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", onUp);
+    canvas.addEventListener("pointercancel", onUp);
     window.addEventListener("resize", resize);
     raf = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(raf);
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);
-      canvas.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", onUp);
+      canvas.removeEventListener("pointercancel", onUp);
       window.removeEventListener("resize", resize);
     };
   }, []);
@@ -518,6 +594,17 @@ function round(
   h: number,
   r: number,
 ) {
+  const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(x, y, w, h, radius);
+    return;
+  }
+  // Safari < 15.4 fallback
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
 }

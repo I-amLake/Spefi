@@ -38,12 +38,20 @@ if CommandLine.arguments.contains("--uninstall-sudoers") {
 var port = SpefiProto.port
 var useAdb = false
 var resetOnStart = false
+var dnsMode = "carrier"
+var blockQuic = false
 var index = 1
 while index < CommandLine.arguments.count {
     let arg = CommandLine.arguments[index]
     if arg == "--port", index + 1 < CommandLine.arguments.count {
         port = UInt16(CommandLine.arguments[index + 1]) ?? port
         index += 2
+    } else if arg == "--dns-mode", index + 1 < CommandLine.arguments.count {
+        dnsMode = CommandLine.arguments[index + 1]
+        index += 2
+    } else if arg == "--block-quic" {
+        blockQuic = true
+        index += 1
     } else if arg == "--adb" {
         useAdb = true
         index += 1
@@ -95,10 +103,11 @@ func writeStatus() {
         pongAgo = -1
     }
     let safe = detail.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    let safeCarrier = (engineBox?.carrierName ?? "").replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     let mbpsStr = String(format: "%.1f", recvMbps)
     let linkedStr = phoneLinked ? "true" : "false"
     let json = """
-    {"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
+    {"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
     """
     let url = URL(fileURLWithPath: statusPath)
     try? json.data(using: .utf8)?.write(to: url, options: .atomic)
@@ -369,7 +378,7 @@ while stopFlag == 0 {
     }
     guard let link, stopFlag == 0 else { break }
 
-    let routes = RouteKeeper(ifname: utun.name)
+    let routes = RouteKeeper(ifname: utun.name, dnsMode: dnsMode)
     do {
         try routes.install()
         keeper = routes
@@ -382,8 +391,14 @@ while stopFlag == 0 {
         break
     }
 
-    let engine = NatEngine(link: link)
+    let engine = NatEngine(link: link, blockQuic: blockQuic)
     engine.onDisconnectAck = { noteDisconnectAck() }
+    let dnsQueue = DispatchQueue(label: "dev.spefi.dns")
+    engine.onDnsConfig = { [weak routes] carrier, servers in
+        dnsQueue.async { [weak routes] in
+            routes?.applyCarrierDNS(servers, carrier: carrier)
+        }
+    }
     let utunWrite = NSLock()
     engine.onOutgoingPacket = { _, ip in
         utunWrite.lock()

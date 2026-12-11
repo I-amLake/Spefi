@@ -1,15 +1,15 @@
 {
-  "version": "2.89",
+  "version": "3.0",
   "macos": {
-    "version": "2.89",
-    "build": 289,
+    "version": "3.0",
+    "build": 300,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Spefi adjusts each upload to the speed of the phone’s cellular connection."
+    "notes": "Dual-stack streaming with carrier DNS, a live carrier label, and optional TCP fallback for QUIC."
   },
   "android": {
-    "version": "2.89",
-    "versionCode": 289,
+    "version": "3.0",
+    "versionCode": 300,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Slow uploads no longer hold up link checks or other connections. Update checks retry automatically."
+    "notes": "Carrier-aware DNS and fairer traffic scheduling keep small requests moving during large downloads."
   }
 }

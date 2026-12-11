@@ -18,16 +18,21 @@ func runTool(_ path: String, _ args: [String]) -> (Int32, String) {
     return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 
-/// Owns the utun addresses, the two /1 default routes, and a global DNS
+/// Owns the utun addresses, the IPv4/IPv6 /1 default routes, and a global DNS
 /// override. None of this touches the Wi-Fi service, so it still works when
 /// Wi-Fi is powered off.
 final class RouteKeeper {
     let ifname: String
+    let dnsMode: String
     private var installed: [([String])] = []
     private var replacedDNS = false
-    private var hadDNS = false
+    private var currentDnsServers: [String] = []
+    private let lock = NSLock()
 
-    init(ifname: String) { self.ifname = ifname }
+    init(ifname: String, dnsMode: String = "carrier") {
+        self.ifname = ifname
+        self.dnsMode = dnsMode
+    }
 
     func install() throws {
         let ifconfig = "/sbin/ifconfig"
@@ -36,14 +41,30 @@ final class RouteKeeper {
             let alt = runTool(ifconfig, [ifname, "inet", "10.66.66.1/32", "10.66.66.1", "up"])
             if alt.0 != 0 { throw LinkError.message("ifconfig failed: \(v4.1) \(alt.1)") }
         }
-        _ = runTool(ifconfig, [ifname, "mtu", "1280"])
+        _ = runTool(ifconfig, [ifname, "mtu", "\(NatEngine.utunMtu)"])
         _ = runTool(ifconfig, [ifname, "inet6", "fd66:66::1", "prefixlen", "128"])
 
         try addRoute(["-net", "0.0.0.0", "-netmask", "128.0.0.0", "-interface", ifname])
         try addRoute(["-net", "128.0.0.0", "-netmask", "128.0.0.0", "-interface", ifname])
         _ = addRouteOptional(["-inet6", "-net", "::", "-prefixlen", "1", "-interface", ifname])
         _ = addRouteOptional(["-inet6", "-net", "8000::", "-prefixlen", "1", "-interface", ifname])
-        saveAndSetDNS()
+        lock.lock()
+        saveAndSetDNS(servers: defaultDNSServers(for: dnsMode))
+        lock.unlock()
+        flushResolver()
+    }
+
+    func applyCarrierDNS(_ carrierServers: [String], carrier: String = "") {
+        guard dnsMode == "carrier" else { return }
+        let sanitized = carrierServers.filter { isValidIP($0) }
+        let servers = sanitized.isEmpty ? defaultDNSServers(for: dnsMode) : sanitized
+        lock.lock()
+        defer { lock.unlock() }
+        guard replacedDNS, servers != currentDnsServers else { return }
+        saveAndSetDNS(servers: servers)
+        flushResolver()
+        let label = carrier.isEmpty ? "carrier" : carrier
+        logTun("applied \(label) DNS: \(servers.joined(separator: ", "))")
     }
 
     func restore() {
@@ -66,6 +87,27 @@ final class RouteKeeper {
         flushResolver()
     }
 
+    private func defaultDNSServers(for mode: String) -> [String] {
+        switch mode {
+        case "cloudflare":
+            return ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"]
+        case "google":
+            return ["8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"]
+        default:
+            // Initial dual-stack fallback until Android pushes carrier cellular DNS.
+            return ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888"]
+        }
+    }
+
+    private func isValidIP(_ value: String) -> Bool {
+        guard !value.utf8.contains(0) else { return false }
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, value, &addr4) == 1 { return true }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, value, &addr6) == 1 { return true }
+        return false
+    }
+
     private func addRoute(_ args: [String]) throws {
         let result = runTool("/sbin/route", ["-n", "add"] + args)
         if result.0 != 0 { throw LinkError.message("route \(args.joined(separator: " ")): \(result.1)") }
@@ -78,16 +120,47 @@ final class RouteKeeper {
         return result.0 == 0
     }
 
-    private func saveAndSetDNS() {
-        let script = "d.init\nd.add ServerAddresses * 1.1.1.1 8.8.8.8\nset State:/Network/Service/Spefi/DNS\nd.init\nd.add Addresses * 10.66.66.1\nd.add DestAddresses * 10.66.66.1\nd.add InterfaceName \(ifname)\nd.add Router 10.66.66.1\nd.add OverridePrimary # 1\nset State:/Network/Service/Spefi/IPv4\nquit\n"
+    private func saveAndSetDNS(servers: [String]) {
+        let list = servers.joined(separator: " ")
+        let script = """
+        d.init
+        d.add ServerAddresses * \(list)
+        set State:/Network/Service/Spefi/DNS
+        d.init
+        d.add Addresses * 10.66.66.1
+        d.add DestAddresses * 10.66.66.1
+        d.add InterfaceName \(ifname)
+        d.add Router 10.66.66.1
+        d.add OverridePrimary # 1
+        set State:/Network/Service/Spefi/IPv4
+        d.init
+        d.add Addresses * fd66:66::1
+        d.add PrefixLength * 128
+        d.add InterfaceName \(ifname)
+        d.add OverridePrimary # 1
+        set State:/Network/Service/Spefi/IPv6
+        quit
+
+        """
         _ = shellScutil(script)
         replacedDNS = true
+        currentDnsServers = servers
     }
 
     private func restoreDNS() {
-        guard replacedDNS else { return }
-        _ = shellScutil("remove State:/Network/Service/Spefi/DNS\nremove State:/Network/Service/Spefi/IPv4\nquit\n")
+        lock.lock()
+        let wasReplaced = replacedDNS
         replacedDNS = false
+        currentDnsServers = []
+        lock.unlock()
+        guard wasReplaced else { return }
+        _ = shellScutil("""
+        remove State:/Network/Service/Spefi/DNS
+        remove State:/Network/Service/Spefi/IPv4
+        remove State:/Network/Service/Spefi/IPv6
+        quit
+
+        """)
     }
 
     /// /1 routes and OverridePrimary keep Wi-Fi from winning until configd
@@ -186,7 +259,7 @@ final class RouteKeeper {
     private func flushResolver() {
         _ = runTool("/usr/bin/dscacheutil", ["-flushcache"])
         _ = runTool("/usr/bin/killall", ["-HUP", "mDNSResponder"])
-        logTun("routes restored, resolver flushed off \(ifname)")
+        logTun("resolver flushed for \(ifname)")
     }
 
     private func interfaceIsActive(_ iface: String) -> Bool {

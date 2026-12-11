@@ -289,7 +289,7 @@ function Identity() {
   const rows = [
     ["Manufacturer", "Spefi"],
     ["Description", "USB tether"],
-    ["Version", "2.89"],
+    ["Version", "3.0"],
     ["URL", "https://spefi.pages.dev"],
   ];
   return (
