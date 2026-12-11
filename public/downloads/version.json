@@ -1,15 +1,15 @@
 {
-  "version": "3.01",
+  "version": "3.05",
   "macos": {
-    "version": "3.01",
-    "build": 301,
+    "version": "3.05",
+    "build": 305,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Carrier mode names major networks in the US, UK, India, and Japan."
+    "notes": "Displays global carrier names from the US, UK, India, and Japan, and fixes the Google IPv6 DNS hint."
   },
   "android": {
-    "version": "3.0",
-    "versionCode": 300,
+    "version": "3.05",
+    "versionCode": 305,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Carrier-aware DNS and fairer traffic scheduling keep small requests moving during large downloads."
+    "notes": "Recognizes more carriers using network addresses and search domains. Keeps the phone’s DNS when the carrier is unknown."
   }
 }

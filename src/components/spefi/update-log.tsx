@@ -14,6 +14,18 @@ type Release = {
 
 const RELEASES: Release[] = [
   {
+    version: "3.05",
+    title: "Carrier Labels & DNS Fixes",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "The Mac menu bar shows recognized carriers across the US, UK, India, and Japan",
+      "Android uses network addresses and search domains to identify the carrier without reading SIM details",
+      "Carrier DNS follows the phone’s live settings even when the carrier is unknown",
+    ],
+    detailed:
+      "Spefi checks network addresses against registered carrier ranges and clears stale labels when the network changes. Shared networks can make identification uncertain. This release also corrects the Google IPv6 address shown in Mac settings.",
+  },
+  {
     version: "3.01",
     title: "Carrier Detection Goes Global",
     platforms: ["macOS", "Android", "Website"],

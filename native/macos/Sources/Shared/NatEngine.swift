@@ -211,15 +211,15 @@ final class NatEngine {
                 var carrier = ""
                 var servers: [String] = []
                 for rawLine in text.split(separator: "\n") {
-                    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: " "))
                     if line.isEmpty { continue }
                     if line.hasPrefix("carrier=") {
-                        carrier = String(line.dropFirst("carrier=".count)).trimmingCharacters(in: .whitespaces)
+                        carrier = String(line.dropFirst("carrier=".count))
                     } else {
                         servers.append(line)
                     }
                 }
-                reportedCarrier = ["Airtel", "Jio", "Vi"].contains(carrier) ? carrier : ""
+                reportedCarrier = sanitizeCarrier(carrier)
                 effects.dnsConfig = (carrier: reportedCarrier, servers: Array(servers.prefix(4)))
             }
         case SpefiProto.pong:
@@ -734,5 +734,17 @@ final class NatEngine {
     private func pad16(_ addr: [UInt8]) -> [UInt8] {
         if addr.count >= 16 { return Array(addr.prefix(16)) }
         return addr + [UInt8](repeating: 0, count: 16 - addr.count)
+    }
+
+    private func sanitizeCarrier(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        guard !trimmed.isEmpty, trimmed.count <= 24 else { return "" }
+        let ok = trimmed.unicodeScalars.allSatisfy { s in
+            (s.value >= 0x30 && s.value <= 0x39) || // 0-9
+            (s.value >= 0x41 && s.value <= 0x5A) || // A-Z
+            (s.value >= 0x61 && s.value <= 0x7A) || // a-z
+            s == " " || s == "&" || s == "-" || s == "!"
+        }
+        return ok ? trimmed : ""
     }
 }

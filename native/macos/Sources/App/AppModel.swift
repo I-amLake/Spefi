@@ -20,7 +20,7 @@ enum DnsMode: String, CaseIterable {
         switch self {
         case .carrier: return "Uses the phone’s DNS. Names major carriers in the US, UK, India, and Japan."
         case .cloudflare: return "Uses Cloudflare dual-stack DNS (1.1.1.1 / 2606:4700:4700::1111)."
-        case .google: return "Uses Google dual-stack DNS (8.8.8.8 / 2001:4860::8888)."
+        case .google: return "Uses Google dual-stack DNS (8.8.8.8 / 2001:4860:4860::8888)."
         }
     }
 }
@@ -413,7 +413,7 @@ final class AppModel: ObservableObject {
                   let download = URL(string: link)
             else { return }
             let notes = mac["notes"] as? String ?? ""
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 self?.updateDownload = download
                 self?.updateNotes = notes
                 self?.updateAvailable = true
@@ -430,13 +430,13 @@ final class AppModel: ObservableObject {
                 let data = try Data(contentsOf: download)
                 let dest = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Spefi.dmg")
                 try data.write(to: dest, options: .atomic)
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     NSWorkspace.shared.open(dest)
                     self?.busy = false
                     self?.detail = "Update disk opened. Drag Spefi into Applications, then reopen it."
                 }
             } catch {
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     self?.busy = false
                     self?.detail = "Update download failed: \(error.localizedDescription)"
                 }
