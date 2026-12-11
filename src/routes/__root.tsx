@@ -3,7 +3,7 @@ import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { THEME_BOOT } from "@/components/spefi/theme";
 import { ThemeBoot } from "@/components/spefi/theme-toggle";
-import appCss from "../styles.css?url";
+import "../styles.css";
 
 const APP_NAME = "Spefi";
 
@@ -17,7 +17,6 @@ export const Route = createRootRoute({
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg?v=3" },
-      { rel: "stylesheet", href: appCss },
       {
         rel: "stylesheet",
         href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap",

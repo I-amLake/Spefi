@@ -353,26 +353,27 @@ export function UpdateLog() {
             className="overflow-hidden border-t"
             style={{ borderColor: "var(--border-subtle)" }}
           >
-            <div className="grid min-w-0 gap-3 p-2 sm:grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)] sm:gap-1">
+            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 p-3 sm:p-2 sm:grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)] sm:gap-1">
               <div
                 data-lenis-prevent
                 data-lenis-prevent-wheel
-                className="flex h-64 min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain pr-1"
+                className="flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain pb-2 sm:h-64 sm:flex-col sm:gap-0.5 sm:overflow-y-auto sm:overscroll-contain sm:pb-0 sm:pr-1"
               >
                 {RELEASES.map((release) => (
                   <button
                     key={release.version}
                     type="button"
                     onClick={() => pick(release)}
-                    className={`flex flex-col gap-1 rounded-inner px-2 py-1.5 text-left text-xs transition-colors ${
-                      selected?.version === release.version ? "bg-well text-ink" : "text-steel hover:bg-well/60"
+                    aria-pressed={selected?.version === release.version}
+                    className={`flex min-h-11 shrink-0 flex-col justify-center gap-1 rounded-full border border-[var(--border-subtle)] px-3 py-1.5 text-left text-xs transition-colors sm:min-h-0 sm:rounded-inner sm:border-0 sm:px-2 ${
+                      selected?.version === release.version ? "bg-ink text-void sm:bg-well sm:text-ink" : "text-steel hover:bg-well/60"
                     }`}
                   >
                     <span className="min-w-0">
                       <span className="font-mono">v{release.version}</span>
-                      <span className="ml-1.5 break-words text-dim">{release.title}</span>
+                      <span className="ml-1.5 hidden break-words text-dim sm:inline">{release.title}</span>
                     </span>
-                    <Badges platforms={release.platforms} />
+                    <span className="hidden sm:block"><Badges platforms={release.platforms} /></span>
                   </button>
                 ))}
               </div>
@@ -381,7 +382,7 @@ export function UpdateLog() {
                 <div
                   data-lenis-prevent
                   data-lenis-prevent-wheel
-                  className="max-h-64 min-h-0 overflow-y-auto overscroll-contain sm:border-l sm:pl-3"
+                  className="min-w-0 sm:max-h-64 sm:overflow-y-auto sm:overscroll-contain sm:border-l sm:pl-3"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
                   <Badges platforms={selected.platforms} />

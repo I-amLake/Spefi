@@ -8,24 +8,28 @@ const STEPS = [
 const FRAMES = [
   ["1 HELLO", "Mac → phone. Payload is a big-endian version, value 1. The phone closes every TCP and UDP leg, zeroes both byte counters, then answers."],
   ["2 HELLO_ACK", "Phone → Mac. Same version word. Routes are installed only after this succeeds."],
-  ["3 TCP_OPEN", "Mac → phone. Payload is a 19-byte endpoint: address family, 16 address bytes, big-endian port. IPv4 uses the first 4 of those 16."],
-  ["4 TCP_OPEN_OK", "The phone connected. The Mac then emits SYN-ACK to the local app."],
+  ["3 TCP_OPEN", "Mac → phone. Starts with a 19-byte endpoint: address family, 16 address bytes, big-endian port. IPv4 uses the first 4 address bytes. An optional capability byte enables upload credit."],
+  ["4 TCP_OPEN_OK", "The phone connected. Credit-capable peers receive the initial upload credit. The Mac then emits SYN-ACK to the local app."],
   ["5 TCP_OPEN_FAIL", "One byte of reason. 1 means the endpoint was short. 2 means the cellular connect failed. Connect timeout is 12 seconds."],
-  ["6 TCP_DATA", "Payload is raw TCP bytes for that connId, in either direction. The phone never puts more than 12 KB in one of these."],
+  ["6 TCP_DATA", "Payload is raw TCP bytes for that connId, in either direction. The phone never puts more than 16 KiB in one of these."],
   ["7 TCP_CLOSE", "Mac sends a one-byte reason (0 idle, 1 reset). The phone’s half-close removes the leg and finishes the socket output."],
   ["8 UDP_OPEN", "Same 19-byte endpoint. DNS and QUIC are ordinary UDP, not a special case."],
   ["9 UDP_DATA", "One datagram. The phone binds a DatagramSocket to cellular and writes the payload."],
-  ["10 UDP_CLOSE", "Sent when a UDP flow has been idle for 45 seconds."],
+  ["10 UDP_CLOSE", "Sent when a UDP flow has been idle for 120 seconds."],
   ["11 PING", "Mac → phone, every 2.5 seconds, empty payload, connId 0."],
   ["12 PONG", "Phone → Mac. Eight-byte big-endian count of bytes the phone has written back onto USB since HELLO."],
+  ["13 DISCONNECT", "Mac asks the phone to stop the relay before closing the USB pipe."],
+  ["14 DISCONNECT_ACK", "Phone acknowledges the disconnect request."],
+  ["15 TCP_UPLOAD_CREDIT", "Phone returns flow credit after writing upload bytes to the cellular socket."],
+  ["16 DNS_CONFIG", "Phone sends the current carrier label and DNS servers after HELLO and when they change."],
 ];
 
 const FILES = [
   ["aoa.h / aoa.c", "IOKit user client. Vendor control requests, device re-enumeration, interface 0 bulk pipes, stall clear, and the rule that a timeout returns 0 instead of killing the link."],
   ["AoaLink.swift", "Owns the 32 KB read buffer for the accessory pipe, parses frames out of that buffer, and refuses to treat a short read as a frame boundary."],
-  ["Utun.swift", "PF_SYSTEM / SOCK_DGRAM / SYSPROTO_CONTROL against com.apple.net.utun_control, unit 0. Asks for 2 MB send and receive buffers, falls back to 512 KB, and sets a 400 ms receive timeout. Darwin prefixes each packet with a 4-byte address family."],
-  ["Routes.swift", "ifconfig the utun to 10.66.66.1/32 and fd66:66::1/128, MTU 1280. Installs 0.0.0.0/1 and 128.0.0.0/1 plus the two IPv6 /1 routes. Writes and later removes the Spefi scutil services. Never calls networksetup."],
-  ["NatEngine.swift", "Userspace TCP and UDP NAT. Window scale 7, MSS 1240, per-flow stall eviction at 15 seconds, opening timeout 20 seconds, TCP idle 10 minutes, UDP idle 45 seconds. ICMP is ignored."],
+  ["Utun.swift", "PF_SYSTEM / SOCK_DGRAM / SYSPROTO_CONTROL against com.apple.net.utun_control, unit 0. Asks for 2 MB send and receive buffers, falls back to 516 KB, and sets a 400 ms receive timeout. Darwin prefixes each packet with a 4-byte address family."],
+  ["Routes.swift", "ifconfig the utun to 10.66.66.1/32 and fd66:66::1/128, MTU 1400. Installs 0.0.0.0/1 and 128.0.0.0/1 plus the two IPv6 /1 routes. Writes and later removes the Spefi scutil services. Never calls networksetup."],
+  ["NatEngine.swift", "Userspace TCP and UDP NAT. Window scale 7, MSS up to 1348 bytes on IPv4 and 1328 on IPv6, per-flow stall eviction at 30 seconds, opening timeout 20 seconds, TCP idle 10 minutes, UDP idle 120 seconds. Generates ICMP feedback for oversized outbound UDP and optional QUIC fallback."],
   ["Protocol.swift / Protocol.kt", "The shared frame codec. readFrame() exists only for a real TCP stream. The accessory path must not call it."],
   ["FrameLink.swift", "The --adb fallback. Connects to 127.0.0.1:8400. Not used on a normal plug."],
   ["main.swift", "Root process. Connects, installs routes, pumps utun into the NAT, meters every 5 seconds, treats a 30 second missed pong as death, and on linkDead sets reconnectFailures to 2 so the next pass resets USB."],
@@ -33,7 +37,7 @@ const FILES = [
   ["SpefiApp.swift / MenuContentView.swift", "Menu-bar status item and the panel: connect, restart, the adb checkbox, and the password sheet."],
   ["PacketTunnelProvider.swift", "Source-only Network Extension. It still speaks the adb socket, because a sandboxed appex is the wrong place to claim USB. Not the default build."],
   ["TetherService.kt", "specialUse foreground service, PARTIAL_WAKE_LOCK named spefi:tether, accessory claim loop every 1.5 seconds, detach receiver, and the 5 second delivery meter."],
-  ["RelayServer.kt", "Demuxes frames onto real sockets. HELLO wipes the maps. TCP reads are capped at 12 KB. Socket buffers on the cellular socket are 256 KB. tcpNoDelay and keepAlive are on."],
+  ["RelayServer.kt", "Demuxes frames onto real sockets. HELLO wipes the maps. TCP reads are capped at 16 KiB. TCP sockets request 2 MiB send and receive buffers with a 1 MiB fallback. tcpNoDelay and keepAlive are on."],
   ["CellularBinder.kt", "NetworkRequest for TRANSPORT_CELLULAR plus NET_CAPABILITY_INTERNET. bindProcessToNetwork, then bindSocket on every TCP and UDP socket."],
   ["AccessoryReader.kt", "32 KB reads into a 64 KB parse buffer. A 4-byte read on UsbAccessory InputStream drops the rest of the USB packet. That class exists so nobody does that."],
   ["AoaIdentity.kt / accessory_filter.xml", "Manufacturer Spefi, model Tether, version 1. The filter matches those three. The Mac’s URI string is empty and is skipped on the wire."],
@@ -43,7 +47,7 @@ const FILES = [
 
 export function EngineeringGuide() {
   return (
-    <div className="mt-16 flex flex-col gap-16">
+    <div className="mt-16 flex min-w-0 flex-col gap-16 [overflow-wrap:anywhere]">
       <section>
         <p className="stamp">The path</p>
         <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">Mac apps never see the phone.</h2>
@@ -82,13 +86,13 @@ export function EngineeringGuide() {
 
       <section>
         <p className="stamp">Bulk reads</p>
-        <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">32 KB on the pipe. 12 KB in a TCP frame.</h2>
+        <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">32 KB on the pipe. 16 KiB of TCP payload.</h2>
         <div className="mt-4 max-w-3xl space-y-4 text-sm leading-relaxed text-steel sm:text-base">
           <p>
             Android’s accessory InputStream drops the rest of a USB packet when the read is shorter than the packet. A 4-byte read of the length prefix throws away the type, the id, and the payload. Both sides therefore read at least 16 KB. The code uses 32 KB. AccessoryReader keeps a 32 KB chunk and a 64 KB parse buffer, copies each successful read onto the end, and only then looks for a frame. AoaLink does the same on the Mac: readChunk fills 32 KB, frameReady decides whether a full frame is sitting in memory. Protocol.readFrame, which does readFully of 4 bytes, is legal only on the adb TCP socket. It must never be pointed at the accessory stream.
           </p>
           <p>
-            The other number is the phone’s TCP read. RelayServer reads the cellular socket into a 12 KB array and sends that slice as one TCP_DATA frame. Android’s f_accessory bulk limit is 16 KB. A frame that large, plus the 9-byte header, would split badly across the pipe. 12 KB stays under it. Do not confuse the two sizes. 32 KB is how much USB we are willing to pull in one read. 12 KB is how much TCP payload we put inside one frame.
+            RelayServer reads up to 16 KiB of TCP payload from the cellular socket per frame. USB read boundaries are independent of frame boundaries. The receiver buffers partial frames until there are enough bytes to decode them.
           </p>
           <p>
             On the Mac, a stalled pipe (kIOUSBPipeStalled) calls ClearPipeStallBothEnds and retries the same read or write once. A timeout (kIOReturnTimeout or kIOUSBTransactionTimeout) returns 0. The read loop treats 0 as “try again”, not as “the cable died”. A negative return is the unplug. Writes that fail after the stall retry return -1 and the link comes down.
@@ -98,24 +102,24 @@ export function EngineeringGuide() {
 
       <section>
         <p className="stamp">Frames</p>
-        <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">One stream. Twelve types.</h2>
+        <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">One stream. Sixteen frame types.</h2>
         <p className="mt-4 max-w-3xl text-sm leading-relaxed text-steel sm:text-base">
           Every message is big-endian: a 4-byte body length, then one byte of type, then a 4-byte connection id, then the payload. The body length counts the type, the id, and the payload. It is at least 5 and at most 256 KB. The connection id is how a single bulk pipe carries many sockets. Version is 1. The debug port, 8400, is not used on this path.
         </p>
-        <div className="code-scroll mt-6 rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
-          <table className="w-full text-left text-sm">
-            <tbody>
+        <div className="mt-6 min-w-0 rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
+          <table role="table" className="block w-full text-left text-sm sm:table">
+            <tbody role="rowgroup" className="block sm:table-row-group">
               {FRAMES.map(([name, body]) => (
-                <tr key={name} className="border-b align-top" style={{ borderColor: "var(--border-subtle)" }}>
-                  <th className="w-36 break-words px-4 py-3 font-mono text-xs font-medium text-copper sm:w-44">{name}</th>
-                  <td className="px-4 py-3 leading-relaxed text-steel">{body}</td>
+                <tr key={name} role="row" className="block border-b align-top last:border-b-0 sm:table-row" style={{ borderColor: "var(--border-subtle)" }}>
+                  <th scope="row" role="rowheader" className="block break-words px-4 pb-1 pt-3 sm:table-cell sm:py-3 font-mono text-xs font-medium text-copper sm:w-44">{name}</th>
+                  <td role="cell" className="block [overflow-wrap:anywhere] px-4 pb-4 leading-relaxed sm:table-cell sm:py-3 text-steel">{body}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
         <p className="mt-4 max-w-3xl text-sm leading-relaxed text-steel sm:text-base">
-          One shared stream can head-of-line block. A stuck TCP_DATA holds the PING behind it. That is accepted for this version. It is the throughput ceiling, not the USB-C wire. QUIC rides UDP_DATA like any other datagram. DNS is UDP port 53 inside the tunnel, aimed at the resolvers Spefi installed, not at a resolver on the phone.
+          The Android writer schedules control frames, DNS, and short bursts ahead of bulk traffic while preserving order within each TCP flow. DNS and QUIC can both ride UDP_DATA. Optional QUIC fallback blocks outbound UDP port 443.
         </p>
       </section>
 
@@ -143,7 +147,7 @@ export function EngineeringGuide() {
             CellularBinder asks ConnectivityManager for a network that is TRANSPORT_CELLULAR and has NET_CAPABILITY_INTERNET. On available it calls bindProcessToNetwork, then bindSocket on each TCP Socket and each DatagramSocket. Phone Wi-Fi, if it happens to be on, cannot steal the flow. On lost, the callback clears the process bind and tells the service the cell path is gone.
           </p>
           <p>
-            A TCP_OPEN is answered on its own thread. The socket sets tcpNoDelay, keepAlive, and 256 KB send and receive buffers, binds to the cellular network, and connects with a 12 second timeout. On success the leg is registered and TCP_OPEN_OK is written. The read loop then copies up to 12 KB at a time into TCP_DATA and adds those bytes to both counters. A bad endpoint sends TCP_OPEN_FAIL reason 1. A connect failure sends reason 2. TCP_CLOSE from the Mac finishes the socket output and drops the leg. When the cellular read hits EOF, the leg is removed and the socket is closed.
+            A TCP_OPEN is answered on its own thread. The socket sets tcpNoDelay, keepAlive, and 2 MiB send and receive buffers (1 MiB fallback), binds to the cellular network, and connects with a 12 second timeout. On success the leg is registered and TCP_OPEN_OK is written. The read loop then copies up to 16 KiB at a time into TCP_DATA and adds those bytes to both counters. A bad endpoint sends TCP_OPEN_FAIL reason 1. A connect failure sends reason 2. TCP_CLOSE from the Mac finishes the socket output and drops the leg. When the cellular read hits EOF, the leg is removed and the socket is closed.
           </p>
           <p>
             TetherService is a foreground service with type specialUse and subtype usb_cellular_relay_for_macos. stopWithTask is false. It takes a PARTIAL_WAKE_LOCK named spefi:tether. The notification channel has to stay visible. On Android 13 and later the POST_NOTIFICATIONS permission has to be accepted, or the service is not allowed to stay in the foreground. A watchdog every 1.5 seconds tries to claim an already-attached accessory if the file descriptor is idle. ACTION_USB_ACCESSORY_DETACHED closes that descriptor, clears the flow count, and sets the detail line to the cable being unplugged, but it does not stop the service. Min SDK 26, compile and target 35, package dev.spefi.tether. The UI is XML Views. Compose is not used. Color resources cannot be named void, because aapt treats that word as reserved. The delivery meter is 16 segments.
@@ -159,10 +163,10 @@ export function EngineeringGuide() {
         <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">A port that exists only while the cable does.</h2>
         <div className="mt-4 max-w-3xl space-y-4 text-sm leading-relaxed text-steel sm:text-base">
           <p>
-            spefi-tun refuses to start unless it is root. utun is a PF_SYSTEM datagram socket with SYSPROTO_CONTROL. It looks up com.apple.net.utun_control with CTLIOCGINFO, connects with sc_unit 0, and reads the interface name back with UTUN_OPT_IFNAME. The kernel picks the actual unit, usually utun0 or the next free one. Socket buffers are requested at 2 MB. If the kernel refuses, the code retries at 512 KB. The receive timeout is 400 ms so the control loop can notice a stop flag and a dead link without blocking forever. Each read is prefixed with a 4-byte address family in network order. That prefix is stripped before the NAT sees the IP packet, and written back on the way out.
+            spefi-tun refuses to start unless it is root. utun is a PF_SYSTEM datagram socket with SYSPROTO_CONTROL. It looks up com.apple.net.utun_control with CTLIOCGINFO, connects with sc_unit 0, and reads the interface name back with UTUN_OPT_IFNAME. The kernel picks the actual unit, usually utun0 or the next free one. Socket buffers are requested at 2 MB. If the kernel refuses, the code retries at 516 KB. The receive timeout is 400 ms so the control loop can notice a stop flag and a dead link without blocking forever. Each read is prefixed with a 4-byte address family in network order. That prefix is stripped before the NAT sees the IP packet, and written back on the way out.
           </p>
           <p>
-            Addresses are installed with ifconfig, not with the Network preference pane. IPv4 is 10.66.66.1 with netmask 255.255.255.255, peer 10.66.66.1. If that form fails, the helper retries the 10.66.66.1/32 syntax. IPv6 is fd66:66::1 with prefix length 128. MTU is 1280, which matches the NAT’s 1240 byte MSS plus headers and stays under the path that a tunneled packet will actually survive.
+            Addresses are installed with ifconfig, not with the Network preference pane. IPv4 is 10.66.66.1 with netmask 255.255.255.255, peer 10.66.66.1. If that form fails, the helper retries the 10.66.66.1/32 syntax. IPv6 is fd66:66::1 with prefix length 128. MTU is 1400 bytes. The NAT clamps TCP MSS by address family and generates ICMP feedback for oversized outbound UDP.
           </p>
         </div>
       </section>
@@ -175,10 +179,10 @@ export function EngineeringGuide() {
             A single default route of 0.0.0.0/0 fights whatever macOS already installed, and it loses when the Wi-Fi service flaps. Spefi installs two more-specific routes that together cover the whole IPv4 internet: 0.0.0.0 mask 128.0.0.0, and 128.0.0.0 mask 128.0.0.0, both pointed at the utun interface with route -n add. IPv6 is the same idea, optional so a failure there does not abort the session: :: prefixlen 1, and 8000:: prefixlen 1. Loopback is 127.0.0.0/8, which is more specific than either /1, so it stays on lo0. That is why the adb debug socket cannot capture itself, and why local services keep working.
           </p>
           <p>
-            DNS is not set with networksetup, and it is not written onto the Wi-Fi service. Routes.swift feeds scutil a script. It creates State:/Network/Service/Spefi/DNS with ServerAddresses 1.1.1.1 and 8.8.8.8. It creates State:/Network/Service/Spefi/IPv4 with Addresses and DestAddresses 10.66.66.1, InterfaceName set to the utun, Router 10.66.66.1, and OverridePrimary # 1. OverridePrimary is what makes this service win the resolver and the primary route while it exists. On the way down, restore deletes the routes in reverse order and scutil removes both Spefi keys. Disconnect, unplug, and a missed keepalive all go through that restore. There is no leftover DNS pointing at a dead interface.
+            Routes.swift uses scutil to install separate DNS, IPv4 and IPv6 keys for the Spefi service. Carrier mode starts with dual-stack fallback resolvers and switches to the phone’s DNS when it receives DNS_CONFIG. Cloudflare and Google modes keep their selected provider. Disconnect, cable removal and missed keepalives remove the tunnel routes and all three Spefi service keys.
           </p>
           <p>
-            Lookups are ordinary UDP/53 from Mac apps. They enter utun, become UDP_OPEN plus UDP_DATA, and leave the phone on cellular toward 1.1.1.1 or 8.8.8.8. The phone does not run its own DNS proxy.
+            Lookups are ordinary UDP/53 from Mac apps. They enter utun, become UDP_OPEN plus UDP_DATA, and leave the phone on cellular toward the selected resolvers. The phone does not run its own DNS proxy.
           </p>
         </div>
       </section>
@@ -188,13 +192,13 @@ export function EngineeringGuide() {
         <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">The Mac pretends to be the server.</h2>
         <div className="mt-4 max-w-3xl space-y-4 text-sm leading-relaxed text-steel sm:text-base">
           <p>
-            NatEngine reads IP packets from utun. IPv4 protocol 6 and 17, and IPv6 next-header 6 and 17, are the only ones it handles. ICMP and everything else is dropped on the floor. Android will not give an unprivileged app a raw ICMP socket, so ping does not work. That is intentional. TCP and UDP do.
+            NatEngine reads IP packets from utun. It relays TCP and UDP and walks supported IPv6 extension headers to find the transport. It generates ICMP feedback locally for oversized outbound UDP and optional QUIC fallback. ICMP echo requests from Mac apps are not relayed.
           </p>
           <p>
-            A TCP SYN with no ACK allocates a flow. The key is address family, source address, source port, destination address, destination port. The engine parses the peer’s window scale from the SYN options, shifts the advertised window by that scale, and sends TCP_OPEN. It does not answer the local app yet. When TCP_OPEN_OK comes back, it emits a SYN-ACK. The options on that SYN-ACK are MSS 1240, a NOP, window scale 7, two NOPs, and SACK permitted. Scale 7 turns a 64 KB window field into about 8 MB, which is the difference between a 300 Mbps 5G path and a path capped by the classic 64 KB window. The local sequence number is random. Checksums are computed in Checksum.swift for both IPv4 and IPv6.
+            A TCP SYN with no ACK allocates a flow. The key is address family, source address, source port, destination address, destination port. The engine parses the peer’s window scale from the SYN options, shifts the advertised window by that scale, and sends TCP_OPEN. It does not answer the local app yet. When TCP_OPEN_OK comes back, it emits a SYN-ACK. The options on that SYN-ACK are MSS up to 1348 bytes on IPv4 and 1328 on IPv6, a NOP, window scale 7, two NOPs, and SACK permitted. When upload credit is enabled, the Mac limits its advertised window to the remaining credit, up to 256 KB. The local sequence number is random. Checksums are computed in Checksum.swift for both IPv4 and IPv6.
           </p>
           <p>
-            Later data from the Mac app is forwarded as TCP_DATA only when the sequence number matches what the engine expects. An old sequence is acked again and not re-forwarded. Data from the phone is written back toward the app in chunks of at most 1240 bytes, and only while the peer window has room. If the send buffer is non-empty and the peer window will not advance, stalledSince is set. The sweep, which runs on the 2.5 second ping timer, resets that flow if the stall lasts more than 15 seconds: a TCP_CLOSE with reason 1, and an RST back to the local app. One stuck download cannot freeze every other flow. A flow that is still opening after 20 seconds is reset the same way. A TCP flow idle for 600 seconds is closed with reason 0, without an RST. A UDP flow idle for 45 seconds gets UDP_CLOSE.
+            Later data from the Mac app is forwarded as TCP_DATA only when the sequence number matches what the engine expects. An old sequence is acked again and not re-forwarded. Data from the phone is written back toward the app in chunks up to the flow’s negotiated MSS, and only while the peer window has room. If the send buffer is non-empty and the peer window will not advance, stalledSince is set. The sweep, which runs on the 2.5 second ping timer, resets that flow if the stall lasts more than 30 seconds: a TCP_CLOSE with reason 1, and an RST back to the local app. One stuck download cannot freeze every other flow. A flow that is still opening after 20 seconds is reset the same way. A TCP flow idle for 600 seconds is closed with reason 0, without an RST. A UDP flow idle for 120 seconds gets UDP_CLOSE.
           </p>
           <p>
             The phone’s reply path is the reverse. TCP bytes arrive, the engine builds an IP packet whose source is the real server and whose destination is the Mac app, and writes it to utun. The app’s stack thinks it is talking to the internet. There is no TUN IP that the app has to be configured to use beyond the routes already installed.
@@ -250,13 +254,13 @@ export function EngineeringGuide() {
       <section>
         <p className="stamp">File by file</p>
         <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">What each piece is responsible for.</h2>
-        <div className="code-scroll mt-6 rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
-          <table className="w-full text-left text-sm">
-            <tbody>
+        <div className="mt-6 min-w-0 rounded-card border" style={{ borderColor: "var(--border-subtle)" }}>
+          <table role="table" className="block w-full text-left text-sm sm:table">
+            <tbody role="rowgroup" className="block sm:table-row-group">
               {FILES.map(([name, body]) => (
-                <tr key={name} className="border-b align-top" style={{ borderColor: "var(--border-subtle)" }}>
-                  <th className="w-40 break-all px-4 py-3 font-mono text-[11px] font-medium text-ink sm:w-64">{name}</th>
-                  <td className="px-4 py-3 leading-relaxed text-steel">{body}</td>
+                <tr key={name} role="row" className="block border-b align-top last:border-b-0 sm:table-row" style={{ borderColor: "var(--border-subtle)" }}>
+                  <th scope="row" role="rowheader" className="block break-words px-4 pb-1 pt-3 sm:table-cell sm:break-all sm:py-3 font-mono text-[11px] font-medium text-ink sm:w-64">{name}</th>
+                  <td role="cell" className="block [overflow-wrap:anywhere] px-4 pb-4 leading-relaxed sm:table-cell sm:py-3 text-steel">{body}</td>
                 </tr>
               ))}
             </tbody>
@@ -281,10 +285,10 @@ export function EngineeringGuide() {
             The utun address is 10.66.66.1/32 and fd66:66::1/128. Default coverage is two IPv4 /1 routes and two IPv6 /1 routes, plus an scutil DNS override. The interface MTU is 1400. TCP MSS is clamped to 1348 on IPv4 and 1328 on IPv6. Oversized UDP gets an ICMP packet-too-big so path MTU discovery finishes instead of dropping silently. `--block-quic` answers UDP port 443 with port unreachable so a broken QUIC stack falls back to TCP.
           </p>
           <p>
-            Android’s FrameWriter is a priority queue plus deficit round-robin. Control frames, DNS, DRM licenses, and short manifest chunks drain before a 4K burst. Each bulk flow gets a 32 KB quantum and is capped at 512 KB queued, so one stream cannot fill the cable.
+            Android’s FrameWriter is a priority queue plus deficit round-robin. Control frames, DNS, DRM licenses, and short manifest chunks drain before a 4K burst. Each bulk flow gets a 32 KB quantum and is capped at 516 KB queued, so one stream cannot fill the cable.
           </p>
           <p>
-            Carrier names do not come from TelephonyManager. CellularBinder reads ConnectivityManager link properties: search-domain labels first, then a bitwise CIDR match on the phone’s addresses and DNS servers. Recognized ranges cover major networks in the US, UK, India, and Japan. An unknown network keeps the phone’s live DNS and does not invent a public resolver. The Mac accepts the label only if it is short and made of letters, digits, space, and a few punctuation marks, so a bad string cannot land in the menu bar.
+            Carrier names do not come from TelephonyManager. CellularBinder reads ConnectivityManager link properties: search-domain labels first, then a bitwise CIDR match on the phone’s addresses and DNS servers. Recognized ranges cover major networks in the US, UK, India, and Japan. An unknown network keeps the phone’s live DNS when it is available. The Mac accepts the label only if it is short and made of letters, digits, space, and a few punctuation marks, so a bad string cannot land in the menu bar.
           </p>
         </div>
       </section>

@@ -57,15 +57,15 @@ export function ConduitChapter() {
   if (compact) {
     return (
       <section id="path" className="scroll-mt-24 px-4 py-16 sm:px-6">
-        <div className="mx-auto flex max-w-xl flex-col gap-8">
+        <div className="mx-auto flex max-w-xl flex-col gap-4">
+          <MobileConduit />
           {BEATS.map((beat) => (
-            <article key={beat.title} className="min-w-0">
-              <Schematic on />
-              <h2 className="display mt-4 text-4xl text-ink">{beat.title}</h2>
-              <p className="mt-4 text-sm leading-relaxed text-steel">{beat.body}</p>
+            <article key={beat.title} className="min-w-0 rounded-card border border-[var(--border-subtle)] bg-panel p-4">
+              <h2 className="display text-3xl text-ink">{beat.title}</h2>
+              <p className="mt-3 text-sm leading-relaxed text-steel">{beat.body}</p>
             </article>
           ))}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 max-[359px]:grid-cols-1">
             {METRICS.map((metric) => (
               <article key={metric.value} className="min-w-0 rounded-card border bg-panel p-3" style={{ borderColor: "var(--border-default)" }}>
                 <p className="break-words font-mono text-lg text-ink">{metric.value}</p>
@@ -106,6 +106,59 @@ export function ConduitChapter() {
         </div>
       </div>
     </section>
+  );
+}
+
+function MobileConduit() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={ref} className="overflow-hidden rounded-card border border-[var(--border-default)] bg-panel">
+      <svg width={280} height={98} viewBox="0 0 480 168" className="block h-auto w-full" aria-hidden="true">
+        <defs>
+          <linearGradient id="conduit-track-light">
+            <stop stopColor="var(--copper)" stopOpacity="0" />
+            <stop offset=".5" stopColor="var(--copper)" />
+            <stop offset="1" stopColor="var(--sapphire)" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="conduit-ring-light" x2="0" y2="1">
+            <stop stopColor="var(--copper)" />
+            <stop offset="1" stopColor="var(--copper)" stopOpacity=".2" />
+          </linearGradient>
+        </defs>
+        <path d="M0 74h480M0 84h480M0 94h480" fill="none" stroke="url(#conduit-track-light)" opacity=".55" />
+        <ellipse cx="240" cy="84" rx="54" ry="65" fill="none" stroke="var(--copper)" strokeWidth="12" opacity=".12" transform="rotate(28 240 84)" />
+        <ellipse cx="240" cy="84" rx="49" ry="61" fill="none" stroke="url(#conduit-ring-light)" strokeWidth="3" transform="rotate(28 240 84)" />
+        <ellipse cx="240" cy="84" rx="41" ry="53" fill="none" stroke="var(--copper)" opacity=".35" transform="rotate(28 240 84)" />
+        {[46, 112, 178, 244, 310, 376, 442].map((x, index) => (
+          <g key={x} transform={`translate(${x} ${index % 2 === 0 ? 74 : 94})`}>
+            <rect
+              className="mobile-conduit-packet"
+              x="-7"
+              y="-2"
+              width="14"
+              height="4"
+              rx="2"
+              fill={index % 2 === 0 ? "var(--copper)" : "var(--sapphire)"}
+              style={{ animationDelay: `${-index * 0.43}s`, animationPlayState: visible ? "running" : "paused" }}
+            />
+          </g>
+        ))}
+      </svg>
+    </div>
   );
 }
 

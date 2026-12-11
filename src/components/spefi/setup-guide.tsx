@@ -1,4 +1,19 @@
+import { useState } from "react";
+
+const macCommands = "xattr -dr com.apple.quarantine /Applications/Spefi.app\nopen /Applications/Spefi.app";
+
 export function SetupGuide() {
+  const [copyStatus, setCopyStatus] = useState("Copy");
+
+  async function copyCommands() {
+    try {
+      await navigator.clipboard.writeText(macCommands);
+      setCopyStatus("Copied");
+    } catch {
+      setCopyStatus("Select and copy the commands");
+    }
+  }
+
   return (
     <section id="setup" className="scroll-mt-24 px-4 py-16 sm:px-6">
       <div className="mx-auto max-w-6xl">
@@ -8,7 +23,7 @@ export function SetupGuide() {
           macOS will warn that Spefi is from an unidentified developer. Android may warn that the APK is not from the Play Store. Both are expected. Neither means the file is broken.
         </p>
         <div className="mt-8 grid gap-4 lg:grid-cols-2">
-          <article className="rounded-card border bg-panel p-5 sm:p-6" style={{ borderColor: "var(--border-subtle)" }}>
+          <article className="min-w-0 rounded-card border bg-panel p-5 sm:p-6" style={{ borderColor: "var(--border-subtle)" }}>
             <p className="stamp">macOS</p>
             <h3 className="mt-3 font-display text-2xl text-ink">If macOS says Spefi cannot be opened</h3>
             <ol className="mt-4 flex flex-col gap-2 text-sm leading-relaxed text-steel">
@@ -18,10 +33,16 @@ export function SetupGuide() {
               <li>4. Enter your Mac password and confirm Open. The icon stays in the menu bar.</li>
             </ol>
             <p className="mt-4 font-mono text-[11px] uppercase tracking-widest text-dim">Or clear the download flag</p>
-            <pre className="code-scroll mt-2 font-mono text-[12px] leading-6 text-sapphire">{`xattr -dr com.apple.quarantine /Applications/Spefi.app
-open /Applications/Spefi.app`}</pre>
+            <div className="mt-2 rounded-inner border border-[var(--border-subtle)] bg-well px-3 py-2.5">
+              <div className="flex justify-end">
+                <button type="button" onClick={copyCommands} className="min-h-11 rounded-inner px-3 text-xs text-ink">
+                  <span aria-live="polite">{copyStatus}</span>
+                </button>
+              </div>
+              <pre tabIndex={0} aria-label="macOS Terminal commands" className="overflow-x-auto font-mono text-xs leading-6 text-sapphire">{macCommands}</pre>
+            </div>
           </article>
-          <article className="rounded-card border bg-panel p-5 sm:p-6" style={{ borderColor: "var(--border-subtle)" }}>
+          <article className="min-w-0 rounded-card border bg-panel p-5 sm:p-6" style={{ borderColor: "var(--border-subtle)" }}>
             <p className="stamp">Android</p>
             <h3 className="mt-3 font-display text-2xl text-ink">Install the APK, then allow the cable</h3>
             <ol className="mt-4 flex flex-col gap-2 text-sm leading-relaxed text-steel">

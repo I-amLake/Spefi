@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { trackProgress, useCompactChapters } from "./smooth";
+import { playButtonClick } from "@/lib/soundFx";
 import { themeVars } from "./theme";
 
 const STAGES = [
@@ -94,6 +95,19 @@ export function HeroStage() {
   const trackRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef({ plugged: false, mbps: 0, density: 0 });
   const pose = poseAt(progress);
+  const mobileStage = Math.round(progress * (STAGES.length - 1));
+
+  function selectStage(index: number) {
+    playButtonClick();
+    setProgress(index / (STAGES.length - 1));
+    setPlugged(index > 0);
+  }
+
+  function toggleCable() {
+    playButtonClick();
+    if (!plugged && mobileStage === 0) setProgress(1 / (STAGES.length - 1));
+    setPlugged(!plugged);
+  }
   const target = plugged ? pose.mbps : 0;
   stateRef.current = {
     plugged,
@@ -129,16 +143,20 @@ export function HeroStage() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
+    function deviceScale(width: number) {
+      return width < 420 ? Math.max(0.75, width / 420) : 1;
+    }
+
     function pointerX(event: PointerEvent) {
       const rect = canvas.getBoundingClientRect();
-      return event.clientX - rect.left;
+      return (event.clientX - rect.left) / deviceScale(rect.width);
     }
 
     function onDown(event: PointerEvent) {
       const rect = canvas.getBoundingClientRect();
       const x = pointerX(event);
       const left = 42;
-      const right = rect.width - 78;
+      const right = rect.width / deviceScale(rect.width) - 78;
       const head = left + 26 + plug * Math.max(40, right - left - 30);
       if (Math.abs(x - head) < 40) {
         dragging = true;
@@ -155,7 +173,7 @@ export function HeroStage() {
       const rect = canvas.getBoundingClientRect();
       const x = pointerX(event);
       const left = 42;
-      const right = rect.width - 78;
+      const right = rect.width / deviceScale(rect.width) - 78;
       plug = Math.min(1, Math.max(0, (x - (left + 26)) / Math.max(40, right - left - 30)));
       vel = 0;
     }
@@ -163,12 +181,22 @@ export function HeroStage() {
     function onUp() {
       if (!dragging) return;
       dragging = false;
-      setPlugged(plug > 0.62);
+      const connected = plug > 0.62;
+      if (connected && compact) {
+        setProgress((current) => current === 0 ? 1 / (STAGES.length - 1) : current);
+      }
+      setPlugged(connected);
+    }
+
+    function onCancel() {
+      dragging = false;
     }
 
     function draw() {
       const parent = canvas.parentElement;
-      const w = parent?.clientWidth ?? 320;
+      const width = parent?.clientWidth ?? 320;
+      const scale = deviceScale(width);
+      const w = width / scale;
       const h = parent?.clientHeight ?? 150;
       const want = stateRef.current.plugged ? 1 : 0;
       if (!dragging) {
@@ -176,7 +204,10 @@ export function HeroStage() {
         vel *= 0.74;
         plug += vel;
       }
-      ctx.clearRect(0, 0, w, h);
+      ctx.clearRect(0, 0, width, h);
+      ctx.save();
+      ctx.translate(0, h * 0.6 * (1 - scale));
+      ctx.scale(scale, scale);
       const colors = themeVars();
       const y = h * 0.6;
       const left = 42;
@@ -299,7 +330,8 @@ export function HeroStage() {
       ctx.fillStyle = colors.dim;
       ctx.font = "11px JetBrains Mono, ui-monospace, monospace";
       ctx.fillText("ANDROID", phX - 2, phY - 10);
-      ctx.fillText("MACBOOK", mbX + 4, screenY - 10);
+      ctx.fillText("MACBOOK", Math.min(mbX + 4, w - ctx.measureText("MACBOOK").width - 8), screenY - 10);
+      ctx.restore();
       raf = requestAnimationFrame(draw);
     }
 
@@ -307,7 +339,7 @@ export function HeroStage() {
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    canvas.addEventListener("pointercancel", onUp);
+    canvas.addEventListener("pointercancel", onCancel);
     window.addEventListener("resize", resize);
     raf = requestAnimationFrame(draw);
     return () => {
@@ -315,10 +347,10 @@ export function HeroStage() {
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      canvas.removeEventListener("pointercancel", onUp);
+      canvas.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("resize", resize);
     };
-  }, []);
+  }, [compact]);
 
   useEffect(() => {
     const node = sparkRef.current;
@@ -368,11 +400,7 @@ export function HeroStage() {
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
-    if (compact) {
-      setProgress(1);
-      setPlugged(true);
-      return;
-    }
+    if (compact) return;
     const sync = (value: number) => {
       const next = poseAt(value);
       stateRef.current.mbps = next.mbps;
@@ -401,45 +429,68 @@ export function HeroStage() {
 
         <div ref={trackRef} className="hero-track relative mt-10 sm:mt-14">
           <div>
-            <div className="grid min-w-0 items-end gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
-              <div className="relative min-w-0" role="tablist" aria-label="Connection stages">
-                {!compact && (
-                <div
-                  className="pointer-events-none absolute top-[13px] h-px"
-                  style={{ left: 5, width: "calc(75% + 6px)" }}
-                  aria-hidden="true"
-                >
-                  <div className="absolute inset-0" style={{ background: "var(--border-strong)" }} />
-                  <div
-                    className="absolute -top-px h-0.5 bg-copper"
-                    style={{
-                      left: `${pose.lineStart * 100}%`,
-                      width: pose.showLine ? `${Math.max(0, pose.lineEnd - pose.lineStart) * 100}%` : "0%",
-                    }}
-                  />
-                </div>
-                )}
-                <div className="relative z-10 grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-2">
-                  {STAGES.map((item, index) => {
-                    const active = pose.glow === index;
-                    return (
-                      <div key={item.label} role="tab" aria-selected={active} className="relative pt-16 text-left">
-                        <span
-                          className="absolute left-0 top-2 z-10 size-2.5 rounded-full border transition-colors duration-500"
-                          style={{
-                            borderColor: active ? "var(--copper)" : "var(--border-strong)",
-                            background: active ? "var(--copper)" : "var(--bg-void)",
-                          }}
-                        />
-                        <span className="stamp block">{item.kicker}</span>
-                        <span className={`mt-1 block break-words font-mono text-[11px] leading-snug transition-colors duration-500 sm:text-xs ${active ? "text-ink" : "text-dim"}`}>
+            <div className="grid min-w-0 items-end gap-4 sm:gap-8 lg:grid-cols-[minmax(0,1fr)_17rem]">
+              {compact ? (
+                <div className="min-w-0" role="group" aria-label="Connection stages">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {STAGES.map((item, index) => {
+                      const active = mobileStage === index;
+                      return (
+                        <button
+                          key={item.label}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => selectStage(index)}
+                          className={`flex min-h-11 items-center gap-2 rounded-full border px-3 text-left text-xs ${active ? "border-copper bg-well text-ink" : "border-[var(--border-subtle)] bg-panel text-steel"}`}
+                        >
+                          <span className="font-mono text-copper" aria-hidden="true">{item.kicker}</span>
                           {item.label}
-                        </span>
-                      </div>
-                    );
-                  })}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-3 h-1 overflow-hidden rounded-full bg-well" aria-hidden="true">
+                    <div className="h-full rounded-full bg-copper transition-[width] motion-reduce:transition-none" style={{ width: `${(mobileStage + 1) / STAGES.length * 100}%` }} />
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="relative min-w-0" role="tablist" aria-label="Connection stages">
+                  <div
+                    className="pointer-events-none absolute top-[13px] h-px"
+                    style={{ left: 5, width: "calc(75% + 6px)" }}
+                    aria-hidden="true"
+                  >
+                    <div className="absolute inset-0" style={{ background: "var(--border-strong)" }} />
+                    <div
+                      className="absolute -top-px h-0.5 bg-copper"
+                      style={{
+                        left: `${pose.lineStart * 100}%`,
+                        width: pose.showLine ? `${Math.max(0, pose.lineEnd - pose.lineStart) * 100}%` : "0%",
+                      }}
+                    />
+                  </div>
+                  <div className="relative z-10 grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-2">
+                    {STAGES.map((item, index) => {
+                      const active = pose.glow === index;
+                      return (
+                        <div key={item.label} role="tab" aria-selected={active} className="relative pt-16 text-left">
+                          <span
+                            className="absolute left-0 top-2 z-10 size-2.5 rounded-full border transition-colors duration-500"
+                            style={{
+                              borderColor: active ? "var(--copper)" : "var(--border-strong)",
+                              background: active ? "var(--copper)" : "var(--bg-void)",
+                            }}
+                          />
+                          <span className="stamp block">{item.kicker}</span>
+                          <span className={`mt-1 block break-words font-mono text-[11px] leading-snug transition-colors duration-500 sm:text-xs ${active ? "text-ink" : "text-dim"}`}>
+                            {item.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <aside className="glass hairline w-full min-w-0 rounded-card p-4">
                 <p className="stamp">Throughput</p>
@@ -461,11 +512,17 @@ export function HeroStage() {
             </div>
 
             <div className="relative mt-6 h-36 sm:h-40">
-              <canvas ref={busRef} className="bus-canvas h-full w-full touch-none" aria-label="Drag the USB-C plug to unplug the simulated cable" />
+              <canvas ref={busRef} className={`bus-canvas h-full w-full ${compact ? "touch-pan-y" : "touch-none"}`} aria-label="Simulated USB-C link between an Android phone and a MacBook" />
             </div>
-            <p className="mt-3 max-w-sm text-xs leading-relaxed text-dim">
-              {compact ? "Every stage is live. Drag the plug and the connection drops." : "Scroll lights the next stage. Drag the plug and the connection drops."}
-            </p>
+            {compact ? (
+              <button type="button" onClick={toggleCable} className="mt-3 min-h-11 rounded-full border border-[var(--border-default)] bg-panel px-4 text-sm text-ink">
+                {plugged ? "Unplug USB-C" : "Plug in USB-C"}
+              </button>
+            ) : (
+              <p className="mt-3 max-w-sm text-xs leading-relaxed text-dim">
+                Scroll lights the next stage. Drag the plug and the connection drops.
+              </p>
+            )}
           </div>
         </div>
       </div>

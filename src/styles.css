@@ -400,3 +400,15 @@ pre,
     transform: none;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-conduit-packet {
+    animation: mobile-conduit-flow 2.8s linear infinite;
+  }
+}
+
+@keyframes mobile-conduit-flow {
+  0% { transform: translateX(-40px); opacity: 0; }
+  18%, 80% { opacity: 1; }
+  100% { transform: translateX(40px); opacity: 0; }
+}

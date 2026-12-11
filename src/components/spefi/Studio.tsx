@@ -50,8 +50,8 @@ export function Studio() {
     <div className="min-h-[100svh] bg-void text-ink">
       <IntroSplash />
       <header className="glass fixed inset-x-0 top-0 z-20 border-b" style={{ borderColor: "var(--border-subtle)" }}>
-        <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 sm:gap-4 sm:px-6 sm:py-3">
-          <a href="#top" className="flex min-h-11 shrink-0 items-center gap-2 font-display text-lg tracking-tight text-ink" onClick={(event) => go(event, "#top")}>
+        <div className="mx-auto flex max-w-6xl items-center gap-1.5 px-3 py-2 sm:gap-4 sm:px-6 sm:py-3">
+          <a href="#top" className="flex min-h-11 shrink-0 items-center gap-1.5 font-display sm:gap-2 text-lg tracking-tight text-ink" onClick={(event) => go(event, "#top")}>
             <Mark />
             Spefi
           </a>
@@ -80,7 +80,7 @@ export function Studio() {
           </div>
         </div>
         {menu && (
-          <nav className="flex flex-col border-t px-2 py-1 md:hidden" style={{ borderColor: "var(--border-subtle)" }} aria-label="Sections">
+          <nav className="flex flex-col border-t bg-panel px-2 py-1 shadow-lg md:hidden" style={{ borderColor: "var(--border-subtle)" }} aria-label="Sections">
             <a className="min-h-11 px-3 leading-[44px] text-steel" href="#setup" onClick={(event) => go(event, "#setup")}>Setup</a>
             <a className="min-h-11 px-3 leading-[44px] text-steel" href="#path" onClick={(event) => go(event, "#path")}>Path</a>
             <a className="min-h-11 px-3 leading-[44px] text-steel" href="#sandbox" onClick={(event) => go(event, "#sandbox")}>Sandbox</a>
@@ -97,7 +97,7 @@ export function Studio() {
         <SourceStudio />
       </main>
       <footer className="overflow-x-clip px-4 pb-8 pt-16 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-end gap-4 border-t py-6" style={{ borderColor: "var(--border-subtle)" }}>
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 border-t py-6 text-center sm:flex-row sm:gap-4" style={{ borderColor: "var(--border-subtle)" }}>
           <button
             type="button"
             onClick={toggleMute}
@@ -114,7 +114,7 @@ export function Studio() {
             . All rights reserved.
           </p>
         </div>
-        <p className="wordmark text-center">Spefi</p>
+        <p className="wordmark pb-[0.14em] text-center">Spefi</p>
       </footer>
     </div>
   );

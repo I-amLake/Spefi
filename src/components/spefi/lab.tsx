@@ -71,7 +71,7 @@ export function Lab() {
   return (
     <section id="sandbox" className="scroll-mt-24 px-4 py-20 sm:px-6">
       <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-2">
-        <div>
+        <div className="min-w-0">
           <p className="stamp">Sandbox</p>
           <h2 className="display mt-3 text-4xl text-ink sm:text-5xl">See what actually stays online.</h2>
           <p className="mt-4 text-sm leading-relaxed text-steel">
@@ -164,7 +164,7 @@ export function Lab() {
           <p className="stamp mt-2 tabular">elapsed {clock} ms</p>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <div className="min-w-0 rounded-card border bg-panel p-4 sm:p-5" style={{ borderColor: "var(--border-subtle)" }}>
             <div className="flex items-center justify-between gap-3">
               <p className="stamp">Connection manifest</p>
@@ -172,7 +172,7 @@ export function Lab() {
                 RAW SPECS
               </a>
             </div>
-            <div className="mt-4 flex flex-wrap gap-2" role="tablist">
+            <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Manifest views">
               {([
                 ["overview", "Overview"],
                 ["flow", "How traffic flows"],
@@ -181,13 +181,14 @@ export function Lab() {
                 <button
                   key={id}
                   type="button"
+                  aria-pressed={tab === id}
                   onClick={() => {
                     playButtonClick();
                     setTab(id);
                   }}
-                  className="relative min-h-11 px-3 text-xs"
+                  className="relative min-h-11 rounded-full border border-[var(--border-subtle)] px-3 text-xs sm:rounded-inner sm:border-0"
                 >
-                  {tab === id && <motion.span layoutId="manifest-tab" className="absolute inset-0 rounded-inner bg-well" transition={spring} />}
+                  {tab === id && <motion.span layoutId="manifest-tab" className="absolute inset-0 rounded-full bg-well sm:rounded-inner" transition={spring} />}
                   <span className={`relative ${tab === id ? "text-ink" : "text-dim"}`}>{label}</span>
                 </button>
               ))}
@@ -255,8 +256,8 @@ function PathCard({
   return (
     <article className="rounded-card border bg-panel p-3" style={{ borderColor: "var(--border-subtle)" }}>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-ink">{name}</p>
-        <span className="rounded-full px-2 py-0.5 font-mono text-[10px]" style={{ color, background: "color-mix(in srgb, currentColor 12%, transparent)" }}>
+        <p className="min-w-0 text-sm text-ink">{name}</p>
+        <span className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px]" style={{ color, background: "color-mix(in srgb, currentColor 12%, transparent)" }}>
           {status}
         </span>
       </div>

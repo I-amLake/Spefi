@@ -31,7 +31,7 @@ export function DownloadMenu() {
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="shrink-0 sm:relative">
       <button
         type="button"
         aria-expanded={open}
@@ -46,7 +46,7 @@ export function DownloadMenu() {
         <span aria-hidden="true" className="font-mono text-[10px]">{open ? "−" : "+"}</span>
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 z-30 mt-2 flex w-max max-w-[calc(100vw-2rem)] flex-col items-stretch gap-1.5">
+        <div role="menu" className="absolute inset-x-3 top-full z-30 mt-2 flex max-h-[calc(100vh-5rem)] flex-col gap-1.5 overflow-y-auto rounded-card border border-[var(--border-default)] bg-panel p-2 shadow-xl sm:inset-x-auto sm:right-0 sm:w-72">
           {OPTIONS.map((item, index) => (
             <motion.a
               key={item.label}
@@ -72,11 +72,11 @@ export function DownloadMenu() {
               playButtonClick();
               setOpen(false);
             }}
-            className="px-3 pt-1 text-[11px] leading-snug text-copper underline-offset-2 hover:underline"
+            className="flex min-h-11 items-center px-3 text-xs leading-snug text-copper underline-offset-2 hover:underline"
           >
             First time installing? Read the Mac and Android setup.
           </a>
-          <p className="max-w-[18rem] px-3 text-[10px] leading-snug text-steel">
+          <p className="px-3 pb-2 text-xs leading-snug text-steel">
             Self-signed open-source APK (not on Google Play). If Play Protect shows a warning, tap More details, then Install anyway.
           </p>
         </div>
