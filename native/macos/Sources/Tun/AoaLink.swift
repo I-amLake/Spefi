@@ -28,23 +28,28 @@ final class AoaLink: RelayLink {
         try hello(ackTimeout: 12)
     }
 
-    func hello(ackTimeout: TimeInterval = 12) throws {
+    func hello(ackTimeout: TimeInterval) throws {
         let payload: [UInt8] = [
             UInt8(SpefiProto.version >> 8),
             UInt8(SpefiProto.version & 0xFF),
         ]
-        try send(type: SpefiProto.hello, id: 0, payload: payload)
-        var lastHello = Date()
-        let deadline = Date().addingTimeInterval(ackTimeout)
+        let clock = ProcessInfo.processInfo
+        let deadline = clock.systemUptime + ackTimeout
         let resendEvery = min(2.0, ackTimeout)
-        while Date() < deadline {
-            if Date().timeIntervalSince(lastHello) >= resendEvery {
-                try send(type: SpefiProto.hello, id: 0, payload: payload)
-                lastHello = Date()
+        var nextHello = clock.systemUptime
+        while clock.systemUptime < deadline {
+            let now = clock.systemUptime
+            if now >= nextHello {
+                let remaining = (deadline - now) * 1000
+                if remaining < 1 { break }
+                // A HELLO on a stale accessory pipe must not wait for the data-write timeout.
+                try writeFrame(type: SpefiProto.hello, id: 0, payload: payload,
+                               timeoutMs: Int32(min(1000, remaining)))
+                nextHello = now + resendEvery
             }
-            let remainMs = deadline.timeIntervalSinceNow * 1000
-            if remainMs <= 0 { break }
-            let slice = Int32(min(400, max(50, remainMs)))
+            let remainMs = (min(deadline, nextHello) - clock.systemUptime) * 1000
+            if remainMs < 1 { continue }
+            let slice = Int32(min(400, remainMs))
             do {
                 if let reply = try pull(timeoutMs: slice) {
                     if reply.type == SpefiProto.helloAck {
@@ -55,8 +60,7 @@ final class AoaLink: RelayLink {
             } catch {
                 if dead { throw error }
                 inbox.removeAll(keepingCapacity: true)
-                try send(type: SpefiProto.hello, id: 0, payload: payload)
-                lastHello = Date()
+                nextHello = clock.systemUptime
             }
         }
         throw LinkError.message("phone did not ack hello")
@@ -98,7 +102,7 @@ final class AoaLink: RelayLink {
         let kr = spefi_aoa_last_kr(dev)
         if n != Int32(frame.count) {
             dead = true
-            throw LinkError.message("USB write failed bytes=\(n) kr=0x\(String(kr, radix: 16))")
+            throw LinkError.message("USB write failed bytes=\(n) kr=0x\(String(UInt32(bitPattern: kr), radix: 16))")
         }
         return (bytes: n, kr: kr)
     }

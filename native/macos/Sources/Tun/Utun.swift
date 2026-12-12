@@ -1,9 +1,16 @@
 import Darwin
 import Foundation
 
-struct Utun {
-    let fd: Int32
+final class Utun {
+    private var fd: Int32
+    private let readLock = NSLock()
+    private let writeLock = NSLock()
     let name: String
+
+    private init(fd: Int32, name: String) {
+        self.fd = fd
+        self.name = name
+    }
 
     static func open() throws -> Utun {
         let fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)
@@ -57,13 +64,22 @@ struct Utun {
             sockBuf = 512 * 1024
             setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sockBuf, socklen_t(MemoryLayout<Int32>.size))
         }
-        var tv = timeval(tv_sec: 0, tv_usec: 400_000)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var timeout = timeval(tv_sec: 0, tv_usec: 400_000)
+        let timeoutSize = socklen_t(MemoryLayout<timeval>.size)
+        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, timeoutSize) == 0,
+              setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, timeoutSize) == 0 else {
+            let error = spefiErrno("set utun timeout")
+            close(fd)
+            throw error
+        }
         return Utun(fd: fd, name: String(cString: ifname))
     }
 
     /// Darwin prefixes utun packets with a 4-byte address family in network order.
-    func readPacket() -> (af: UInt8, ip: [UInt8])? {
+    func readPacket() throws -> (af: UInt8, ip: [UInt8])? {
+        readLock.lock()
+        defer { readLock.unlock() }
+        guard fd >= 0 else { throw LinkError.message("utun is closed") }
         var buf = [UInt8](repeating: 0, count: 65536)
         let n = buf.withUnsafeMutableBytes { raw -> Int in
             guard let p = raw.baseAddress else { return -1 }
@@ -71,8 +87,9 @@ struct Utun {
         }
         if n < 0 {
             if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR { return nil }
-            return nil
+            throw spefiErrno("utun read")
         }
+        if n == 0 { throw LinkError.message("utun disconnected") }
         if n <= 4 { return nil }
         let ip = Array(buf[4..<n])
         let af: UInt8 = (ip[0] >> 4) == 6 ? 6 : 4
@@ -81,29 +98,42 @@ struct Utun {
 
     func writePacket(ip: [UInt8]) throws {
         guard let first = ip.first else { return }
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard fd >= 0 else { throw LinkError.message("utun is closed") }
         var frame = [UInt8](repeating: 0, count: 4 + ip.count)
         frame[3] = (first >> 4) == 6 ? 30 : 2
         frame.replaceSubrange(4..<frame.count, with: ip)
         try frame.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             var off = 0
-            var retries = 0
+            let deadline = DispatchTime.now() + .milliseconds(25)
             while off < raw.count {
                 let n = Darwin.write(fd, base.advanced(by: off), raw.count - off)
                 if n < 0 {
-                    if errno == EINTR { continue }
-                    if (errno == ENOBUFS || errno == EAGAIN || errno == EWOULDBLOCK) && retries < 25 {
-                        retries += 1
-                        usleep(1000)
-                        continue
+                    if DispatchTime.now() < deadline {
+                        if errno == EINTR { continue }
+                        if errno == ENOBUFS || errno == EAGAIN || errno == EWOULDBLOCK {
+                            usleep(1000)
+                            continue
+                        }
                     }
                     throw spefiErrno("utun write")
                 }
-                retries = 0
+                guard n > 0 else { throw LinkError.message("utun write made no progress") }
                 off += n
             }
         }
     }
 
-    func closeFd() { close(fd) }
+    func closeFd() {
+        // Wait for both I/O paths before releasing the descriptor to the OS.
+        readLock.lock()
+        defer { readLock.unlock() }
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard fd >= 0 else { return }
+        Darwin.close(fd)
+        fd = -1
+    }
 }

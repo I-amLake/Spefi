@@ -14,6 +14,17 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.07",
+    title: "Faster Restarts & Network Recovery",
+    platforms: ["macOS", "Website"],
+    concise: [
+      "Repeated USB tether restarts recover faster when the phone takes time to reconnect",
+      "Wi-Fi and other networks can resume more reliably after Spefi disconnects",
+    ],
+    detailed:
+      "Spefi retries a stalled USB handshake sooner after a restart. On disconnect it closes the tunnel and lets macOS restore network routes and DNS, with a fallback for settings that remain stale.",
+  },
+  {
     version: "3.06",
     title: "Wi-Fi Recovery After Disconnect",
     platforms: ["macOS", "Website"],

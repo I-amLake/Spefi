@@ -1,10 +1,10 @@
 {
-  "version": "3.06",
+  "version": "3.07",
   "macos": {
-    "version": "3.06",
-    "build": 306,
+    "version": "3.07",
+    "build": 307,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Fixes Wi-Fi staying offline after disconnecting Spefi by restoring IPv6, gateway router, DNS, and 128.0/1 routes cleanly."
+    "notes": "Improves network recovery after disconnecting and makes repeated USB tether restarts recover faster."
   },
   "android": {
     "version": "3.05",

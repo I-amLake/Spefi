@@ -23,14 +23,15 @@ func runTool(_ path: String, _ args: [String]) -> (Int32, String) {
 /// override. None of this touches the Wi-Fi service, so it still works when
 /// Wi-Fi is powered off.
 final class RouteKeeper {
-    let ifname: String
+    let tunnel: Utun
+    private var ifname: String { tunnel.name }
     let dnsMode: String
     private var replacedDNS = false
     private var currentDnsServers: [String] = []
     private let lock = NSLock()
 
-    init(ifname: String, dnsMode: String = "carrier") {
-        self.ifname = ifname
+    init(tunnel: Utun, dnsMode: String = "carrier") {
+        self.tunnel = tunnel
         self.dnsMode = dnsMode
     }
 
@@ -68,10 +69,18 @@ final class RouteKeeper {
     }
 
     func restore() {
+        let store = SCDynamicStoreCreate(nil, "Spefi route teardown" as CFString, nil, nil)
+        let hadSpefiPrimary = store.map { !stalePrimaryKeys(in: globalSettings($0)).isEmpty } ?? false
         let previousServers = restoreDNS()
-        sweepInterfaceRoutes()
-        bringInterfaceDown()
-        handPrimaryBack(previousServers: previousServers)
+
+        // Detaching the utun lets the kernel remove routes that still belong
+        // to this interface, including defaults added by configd.
+        tunnel.closeFd()
+
+        guard !previousServers.isEmpty else { return }
+        if let store {
+            handPrimaryBack(store, previousServers: previousServers, hadSpefiPrimary: hadSpefiPrimary)
+        }
         flushResolver()
     }
 
@@ -151,52 +160,63 @@ final class RouteKeeper {
         return previousServers
     }
 
-    private func bringInterfaceDown() {
-        _ = runTool("/sbin/ifconfig", [ifname, "inet", "10.66.66.1", "delete"])
-        _ = runTool("/sbin/ifconfig", [ifname, "inet6", "fd66:66::1", "delete"])
-        _ = runTool("/sbin/ifconfig", [ifname, "down"])
+    private static let primaryKeys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"]
+    private static let dnsKey = "State:/Network/Global/DNS"
+
+    private func globalSettings(_ store: SCDynamicStore) -> NSDictionary {
+        let keys = Self.primaryKeys + [Self.dnsKey]
+        return SCDynamicStoreCopyMultiple(store, keys as CFArray, nil) as NSDictionary? ?? [:]
     }
 
-    private func sweepInterfaceRoutes() {
-        for family in ["inet", "inet6"] {
-            let table = runTool("/usr/sbin/netstat", ["-rn", "-f", family]).1
-            for row in table.split(separator: "\n") {
-                let columns = row.split(whereSeparator: \.isWhitespace)
-                guard columns.count >= 4, columns[3] == ifname else { continue }
-                let args: [String]
-                switch (family, columns[0]) {
-                case ("inet", "0/1"), ("inet", "0.0.0.0/1"):
-                    args = ["-net", "0.0.0.0", "-netmask", "128.0.0.0"]
-                case ("inet", "128/1"), ("inet", "128.0/1"), ("inet", "128.0.0.0/1"):
-                    args = ["-net", "128.0.0.0", "-netmask", "128.0.0.0"]
-                case ("inet6", "::/1"):
-                    args = ["-inet6", "-net", "::", "-prefixlen", "1"]
-                case ("inet6", "8000::/1"):
-                    args = ["-inet6", "-net", "8000::", "-prefixlen", "1"]
-                default:
-                    continue
-                }
-                _ = runTool("/sbin/route", ["-n", "delete"] + args + ["-interface", ifname])
-            }
+    private func stalePrimaryKeys(in settings: NSDictionary) -> [String] {
+        Self.primaryKeys.filter { key in
+            guard let primary = settings[key] as? NSDictionary else { return false }
+            return primary["PrimaryInterface"] as? String == ifname || primary["PrimaryService"] as? String == "Spefi"
         }
     }
 
-    private func handPrimaryBack(previousServers: [String]) {
-        guard let store = SCDynamicStoreCreate(nil, "Spefi route teardown" as CFString, nil, nil) else { return }
+    private func handPrimaryBack(_ store: SCDynamicStore, previousServers: [String], hadSpefiPrimary: Bool) {
         func read(_ key: String) -> NSDictionary? {
             SCDynamicStoreCopyValue(store, key as CFString) as? NSDictionary
         }
+        func serviceDNS(_ services: [String]) -> [NSDictionary] {
+            services.flatMap { service in
+                ["Setup", "State"].compactMap { read("\($0):/Network/Service/\(service)/DNS") }
+                    .filter { !Self.resolvers($0).isEmpty }
+            }
+        }
+        func activePrimaries(_ settings: NSDictionary, staleKeys: [String]) -> [NSDictionary] {
+            Self.primaryKeys.compactMap { key in
+                guard !staleKeys.contains(key) else { return nil }
+                return settings[key] as? NSDictionary
+            }
+        }
 
-        var snapshots: [String: NSDictionary] = [:]
+        // configd owns Global/*. Give it time to react to service removal and
+        // interface detach. Only fall back when Spefi's state actually lingers.
+        let previous = Set(previousServers.map { $0.lowercased() })
+        let deadline = DispatchTime.now() + .milliseconds(350)
+        var snapshot = globalSettings(store)
+        while true {
+            let staleKeys = stalePrimaryKeys(in: snapshot)
+            let primaries = activePrimaries(snapshot, staleKeys: staleKeys)
+            let services = primaries.compactMap { $0["PrimaryService"] as? String }
+            let dns = snapshot[Self.dnsKey] as? NSDictionary
+            if staleKeys.isEmpty && !Self.isStaleDNS(
+                dns, ifname: ifname, previous: previous, active: serviceDNS(services),
+                hadSpefiPrimary: hadSpefiPrimary, hasActiveService: !primaries.isEmpty
+            ) { return }
+            if DispatchTime.now() >= deadline { break }
+            usleep(25_000)
+            snapshot = globalSettings(store)
+        }
+
         var replacements: [String: NSDictionary] = [:]
         var removals: [String] = []
-        var recoveredServices: [String] = []
-        for (entity, family) in [("IPv4", "inet"), ("IPv6", "inet6")] {
-            let key = "State:/Network/Global/\(entity)"
-            guard let current = read(key),
-                  current["PrimaryInterface"] as? String == ifname || current["PrimaryService"] as? String == "Spefi"
-            else { continue }
-            snapshots[key] = current
+        let staleKeys = stalePrimaryKeys(in: snapshot)
+        for key in staleKeys {
+            let entity = key == Self.primaryKeys[0] ? "IPv4" : "IPv6"
+            let family = entity == "IPv4" ? "inet" : "inet6"
             let pattern = "State:/Network/Service/[^/]+/\(entity)$"
             let serviceKeys = SCDynamicStoreCopyKeyList(store, pattern as CFString) as? [String] ?? []
             let defaultInterface = defaultRouteInterface(family: family)
@@ -211,40 +231,50 @@ final class RouteKeeper {
                 replacements[key] = [
                     "PrimaryInterface": iface, "PrimaryService": candidate.id, "Router": candidate.router,
                 ] as NSDictionary
-                recoveredServices.append(candidate.id)
             } else {
                 removals.append(key)
             }
         }
 
-        let dnsKey = "State:/Network/Global/DNS"
-        if let dns = read(dnsKey),
-           dns["InterfaceName"] as? String == ifname ||
-           (dns["InterfaceName"] == nil && !previousServers.isEmpty &&
-            dns["ServerAddresses"] as? [String] == previousServers) {
-            snapshots[dnsKey] = dns
-            let currentService = ["IPv4", "IPv6"].compactMap { entity -> String? in
-                let key = "State:/Network/Global/\(entity)"
-                guard snapshots[key] == nil else { return nil }
-                return read(key)?["PrimaryService"] as? String
-            }.first
-            if let service = currentService ?? recoveredServices.first,
-               let replacement = ["Setup", "State"].lazy.compactMap({ read("\($0):/Network/Service/\(service)/DNS") })
-                   .first(where: { !($0["ServerAddresses"] as? [String] ?? []).isEmpty }) {
-                replacements[dnsKey] = replacement
+        let primaries = Self.primaryKeys.compactMap { key -> NSDictionary? in
+            if staleKeys.contains(key) { return replacements[key] }
+            return snapshot[key] as? NSDictionary
+        }
+        let activeDNS = serviceDNS(primaries.compactMap { $0["PrimaryService"] as? String })
+        if Self.isStaleDNS(
+            snapshot[Self.dnsKey] as? NSDictionary, ifname: ifname, previous: previous, active: activeDNS,
+            hadSpefiPrimary: hadSpefiPrimary, hasActiveService: !primaries.isEmpty
+        ) {
+            if let replacement = activeDNS.first {
+                replacements[Self.dnsKey] = replacement
             } else {
-                removals.append(dnsKey)
+                removals.append(Self.dnsKey)
             }
         }
 
-        // configd may publish the replacement while we inspect the routing table.
-        for (key, snapshot) in snapshots where read(key) != snapshot {
-            replacements.removeValue(forKey: key)
-            removals.removeAll { $0 == key }
-        }
-        if !replacements.isEmpty || !removals.isEmpty {
-            _ = SCDynamicStoreSetMultiple(store, replacements as CFDictionary, removals as CFArray, nil)
-        }
+        guard !replacements.isEmpty || !removals.isEmpty else { return }
+        // Recheck the entire snapshot. DNS decisions depend on both families'
+        // primary state, so a change to any key invalidates the whole repair.
+        guard globalSettings(store) == snapshot else { return }
+        _ = SCDynamicStoreSetMultiple(store, replacements as CFDictionary, removals as CFArray, nil)
+    }
+
+    private static func resolvers(_ dns: NSDictionary) -> Set<String> {
+        Set((dns["ServerAddresses"] as? [String] ?? []).map { $0.lowercased() })
+    }
+
+    static func isStaleDNS(
+        _ dns: NSDictionary?, ifname: String, previous: Set<String>, active: [NSDictionary],
+        hadSpefiPrimary: Bool, hasActiveService: Bool
+    ) -> Bool {
+        guard let dns else { return false }
+        if let owner = dns["InterfaceName"] as? String { return owner == ifname }
+        guard hadSpefiPrimary else { return false }
+        let servers = resolvers(dns)
+        guard !servers.isEmpty, servers.isSubset(of: previous) else { return false }
+        // Without an explicit owner, keep settings an active service might own.
+        if hasActiveService && active.isEmpty { return false }
+        return !active.contains { servers.isSubset(of: resolvers($0)) }
     }
 
     private func flushResolver() {

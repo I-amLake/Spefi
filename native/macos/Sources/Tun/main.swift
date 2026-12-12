@@ -85,7 +85,7 @@ func logTun(_ msg: String) {
     }
 }
 var state = "starting"
-var detail = "opening utun"
+var detail = "starting relay"
 var ifname = ""
 var phoneLinked = false
 var recvPct = 0
@@ -172,29 +172,19 @@ func controlLoop() {
     close(fd)
 }
 
-let utun: Utun
-do {
-    utun = try Utun.open()
-    ifname = utun.name
-} catch {
-    state = "error"
-    detail = "\(error)"
-    writeStatus()
-    fputs("\(detail)\n", stderr)
-    exit(1)
-}
-
 writeStatus()
 
 let routeLock = NSLock()
 var keeper: RouteKeeper?
 
-func installRoutes(_ routes: RouteKeeper) throws {
+func installRoutes() throws -> RouteKeeper {
     routeLock.lock()
     defer { routeLock.unlock() }
     guard !isGracefulStopping() else { throw LinkError.message("Stopping") }
+    let routes = RouteKeeper(tunnel: try Utun.open(), dnsMode: dnsMode)
     keeper = routes
     try routes.install()
+    return routes
 }
 
 func teardownRoutes() {
@@ -276,6 +266,7 @@ func gracefulStop(reason: String, notifyPhone: Bool = true) {
     engineBox?.requestStop()
     cur?.close()
     teardownRoutes()
+    ifname = ""
     phoneLinked = false
     recvPct = 0
     recvMbps = 0.0
@@ -283,7 +274,6 @@ func gracefulStop(reason: String, notifyPhone: Bool = true) {
     detail = "Disconnected. Routes are removed by the helper."
     writeStatus()
     try? FileManager.default.removeItem(atPath: pidPath)
-    utun.closeFd()
     exit(0)
 }
 
@@ -297,6 +287,7 @@ Thread(block: controlLoop).start()
 
 var reconnectFailures = 0
 var crispHello = !useAdb
+var retryManualReset = resetOnStart && !useAdb
 logTun("spefi-tun started (useAdb=\(useAdb), resetOnStart=\(resetOnStart))")
 try? "\(getpid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
 chmod(pidPath, 0o644)
@@ -356,8 +347,10 @@ while stopFlag == 0 {
                     break
                 }
                 let quick = crispHello
+                let afterManualReset = retryManualReset
+                retryManualReset = false
                 do {
-                    try connected.hello(ackTimeout: quick ? 1.4 : 12)
+                    try connected.hello(ackTimeout: quick ? 1.4 : (afterManualReset ? 3 : 12))
                     crispHello = false
                     link = connected
                 } catch {
@@ -365,12 +358,12 @@ while stopFlag == 0 {
                     linkLock.lock()
                     if activeLink === connected { activeLink = nil }
                     linkLock.unlock()
-                    if quick {
+                    if quick || afterManualReset {
                         crispHello = false
                         detail = "waking the phone relay"
-                        logTun("first hello got no reply; resetting USB to wake Android")
+                        logTun("USB handshake failed\(afterManualReset ? " after manual reset" : ""): \(error); resetting USB to wake Android")
                         writeStatus()
-                        spefi_aoa_reset()
+                        if stopFlag == 0 { spefi_aoa_reset() }
                         continue
                     }
                     reconnectFailures += 1
@@ -391,9 +384,9 @@ while stopFlag == 0 {
     }
     guard let link, stopFlag == 0 else { break }
 
-    let routes = RouteKeeper(ifname: utun.name, dnsMode: dnsMode)
+    let routes: RouteKeeper
     do {
-        try installRoutes(routes)
+        routes = try installRoutes()
     } catch {
         link.close()
         state = "error"
@@ -403,6 +396,8 @@ while stopFlag == 0 {
         break
     }
 
+    let utun = routes.tunnel
+    ifname = utun.name
     let engine = NatEngine(link: link, blockQuic: blockQuic)
     engine.onDisconnectAck = { noteDisconnectAck() }
     let dnsQueue = DispatchQueue(label: "dev.spefi.dns")
@@ -411,11 +406,8 @@ while stopFlag == 0 {
             routes?.applyCarrierDNS(servers, carrier: carrier)
         }
     }
-    let utunWrite = NSLock()
     engine.onOutgoingPacket = { _, ip in
-        utunWrite.lock()
         try? utun.writePacket(ip: ip)
-        utunWrite.unlock()
     }
     engineBox = engine
     phoneLinked = true
@@ -438,10 +430,15 @@ while stopFlag == 0 {
     var lastPhoneTxBytes: UInt64 = 0
 
     while stopFlag == 0 && !engine.linkDead {
-        if let packet = utun.readPacket() {
-            if !shouldPauseIngest() {
+        do {
+            if let packet = try utun.readPacket(), !shouldPauseIngest() {
                 engine.ingest(ip: packet.ip)
             }
+        } catch {
+            if !isGracefulStopping() {
+                logTun("drop: \(error)")
+            }
+            break
         }
         let now = Date()
         let quiet = now.timeIntervalSince(engine.lastPong)
@@ -483,6 +480,8 @@ while stopFlag == 0 {
     while !pump.isFinished && Date() < joinDeadline { Thread.sleep(forTimeInterval: 0.01) }
     teardownRoutes()
     engineBox = nil
+    ifname = ""
+    phoneLinked = false
     linkLock.lock()
     activeLink = nil
     linkLock.unlock()
@@ -514,7 +513,6 @@ state = "stopping"
 detail = stopFlag != 0 ? "routes restored" : detail
 writeStatus()
 teardownRoutes()
-utun.closeFd()
 try? FileManager.default.removeItem(atPath: pidPath)
 if stopFlag != 0 {
     try? FileManager.default.removeItem(atPath: statusPath)
