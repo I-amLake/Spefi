@@ -1,4 +1,5 @@
 import Foundation
+import SystemConfiguration
 
 @discardableResult
 func runTool(_ path: String, _ args: [String]) -> (Int32, String) {
@@ -13,8 +14,8 @@ func runTool(_ path: String, _ args: [String]) -> (Int32, String) {
     } catch {
         return (-1, "\(error)")
     }
-    process.waitUntilExit()
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
     return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 
@@ -24,7 +25,6 @@ func runTool(_ path: String, _ args: [String]) -> (Int32, String) {
 final class RouteKeeper {
     let ifname: String
     let dnsMode: String
-    private var installed: [([String])] = []
     private var replacedDNS = false
     private var currentDnsServers: [String] = []
     private let lock = NSLock()
@@ -68,22 +68,10 @@ final class RouteKeeper {
     }
 
     func restore() {
-        for args in installed.reversed() {
-            let result = runTool("/sbin/route", ["-n", "delete"] + args)
-            if result.0 != 0 {
-                var trimmed = args
-                if let idx = trimmed.firstIndex(of: "-interface"), idx + 1 < trimmed.count {
-                    trimmed.removeSubrange(idx...idx + 1)
-                }
-                if trimmed != args {
-                    _ = runTool("/sbin/route", ["-n", "delete"] + trimmed)
-                }
-            }
-        }
-        installed.removeAll()
+        let previousServers = restoreDNS()
         sweepInterfaceRoutes()
-        restoreDNS()
-        handPrimaryBack()
+        bringInterfaceDown()
+        handPrimaryBack(previousServers: previousServers)
         flushResolver()
     }
 
@@ -111,12 +99,10 @@ final class RouteKeeper {
     private func addRoute(_ args: [String]) throws {
         let result = runTool("/sbin/route", ["-n", "add"] + args)
         if result.0 != 0 { throw LinkError.message("route \(args.joined(separator: " ")): \(result.1)") }
-        installed.append(args)
     }
 
     private func addRouteOptional(_ args: [String]) -> Bool {
         let result = runTool("/sbin/route", ["-n", "add"] + args)
-        if result.0 == 0 { installed.append(args) }
         return result.0 == 0
     }
 
@@ -147,13 +133,14 @@ final class RouteKeeper {
         currentDnsServers = servers
     }
 
-    private func restoreDNS() {
+    private func restoreDNS() -> [String] {
         lock.lock()
         let wasReplaced = replacedDNS
+        let previousServers = currentDnsServers
         replacedDNS = false
         currentDnsServers = []
         lock.unlock()
-        guard wasReplaced else { return }
+        guard wasReplaced else { return [] }
         _ = shellScutil("""
         remove State:/Network/Service/Spefi/DNS
         remove State:/Network/Service/Spefi/IPv4
@@ -161,99 +148,103 @@ final class RouteKeeper {
         quit
 
         """)
+        return previousServers
     }
 
-    /// /1 routes and OverridePrimary keep Wi-Fi from winning until configd
-    /// happens to republish. Delete anything still pointing at this utun, put
-    /// the real service back as primary, and drop the resolver cache.
+    private func bringInterfaceDown() {
+        _ = runTool("/sbin/ifconfig", [ifname, "inet", "10.66.66.1", "delete"])
+        _ = runTool("/sbin/ifconfig", [ifname, "inet6", "fd66:66::1", "delete"])
+        _ = runTool("/sbin/ifconfig", [ifname, "down"])
+    }
+
     private func sweepInterfaceRoutes() {
         for family in ["inet", "inet6"] {
             let table = runTool("/usr/sbin/netstat", ["-rn", "-f", family]).1
-            for raw in table.split(separator: "\n") {
-                let cols = raw.split(whereSeparator: \.isWhitespace).map(String.init)
-                guard cols.count >= 4, cols.last == ifname else { continue }
-                let dest = cols[0]
-                if family == "inet" {
-                    if dest == "0/1" {
-                        _ = runTool("/sbin/route", ["-n", "delete", "-net", "0.0.0.0", "-netmask", "128.0.0.0"])
-                    } else if dest == "128.0.0.0/1" {
-                        _ = runTool("/sbin/route", ["-n", "delete", "-net", "128.0.0.0", "-netmask", "128.0.0.0"])
-                    } else if dest == "default" {
-                        _ = runTool("/sbin/route", ["-n", "delete", "-inet", "default", "-interface", ifname])
-                    }
-                } else if dest.contains("/") {
-                    let parts = dest.split(separator: "/", maxSplits: 1).map(String.init)
-                    guard parts.count == 2 else { continue }
-                    _ = runTool("/sbin/route", ["-n", "delete", "-inet6", "-net", parts[0], "-prefixlen", parts[1], "-interface", ifname])
-                } else if dest == "default" {
-                    _ = runTool("/sbin/route", ["-n", "delete", "-inet6", "default", "-interface", ifname])
+            for row in table.split(separator: "\n") {
+                let columns = row.split(whereSeparator: \.isWhitespace)
+                guard columns.count >= 4, columns[3] == ifname else { continue }
+                let args: [String]
+                switch (family, columns[0]) {
+                case ("inet", "0/1"), ("inet", "0.0.0.0/1"):
+                    args = ["-net", "0.0.0.0", "-netmask", "128.0.0.0"]
+                case ("inet", "128/1"), ("inet", "128.0/1"), ("inet", "128.0.0.0/1"):
+                    args = ["-net", "128.0.0.0", "-netmask", "128.0.0.0"]
+                case ("inet6", "::/1"):
+                    args = ["-inet6", "-net", "::", "-prefixlen", "1"]
+                case ("inet6", "8000::/1"):
+                    args = ["-inet6", "-net", "8000::", "-prefixlen", "1"]
+                default:
+                    continue
                 }
+                _ = runTool("/sbin/route", ["-n", "delete"] + args + ["-interface", ifname])
             }
         }
     }
 
-    private func handPrimaryBack() {
-        let global = shellScutil("show State:/Network/Global/IPv4\nquit\n")
-        let primaryIf = scutilValue(global, "PrimaryInterface")
-        let primarySvc = scutilValue(global, "PrimaryService")
-        let globalDNS = shellScutil("show State:/Network/Global/DNS\nquit\n")
-        let stale = primaryIf == ifname || primarySvc == "Spefi" || globalDNS.contains(ifname)
-        guard stale || primaryIf == ifname else { return }
-
-        let wanted = defaultRouteInterface()
-        var fallback: (id: String, iface: String)?
-        var active: (id: String, iface: String)?
-        var match: (id: String, iface: String)?
-        for key in scutilList("State:/Network/Service/.*/IPv4") where !key.contains("/Spefi/") {
-            let show = shellScutil("show \(key)\nquit\n")
-            let iface = scutilValue(show, "InterfaceName") ?? ""
-            let router = scutilValue(show, "Router") ?? ""
-            if iface.isEmpty || iface == ifname || iface.hasPrefix("utun") || router.isEmpty { continue }
-            let bits = key.split(separator: "/").map(String.init)
-            guard bits.count >= 4 else { continue }
-            let candidate = (id: bits[3], iface: iface)
-            if iface == wanted {
-                match = candidate
-                break
-            }
-            if active == nil && interfaceIsActive(iface) { active = candidate }
-            if fallback == nil { fallback = candidate }
+    private func handPrimaryBack(previousServers: [String]) {
+        guard let store = SCDynamicStoreCreate(nil, "Spefi route teardown" as CFString, nil, nil) else { return }
+        func read(_ key: String) -> NSDictionary? {
+            SCDynamicStoreCopyValue(store, key as CFString) as? NSDictionary
         }
 
-        if let chosen = match ?? active ?? fallback {
-            let dns = shellScutil("show State:/Network/Service/\(chosen.id)/DNS\nquit\n")
-            var script = """
-            get State:/Network/Global/IPv4
-            d.remove PrimaryInterface
-            d.add PrimaryInterface \(chosen.iface)
-            d.remove PrimaryService
-            d.add PrimaryService \(chosen.id)
-            set State:/Network/Global/IPv4
-
-            """
-            if dns.contains("ServerAddresses") {
-                script += """
-                get State:/Network/Service/\(chosen.id)/DNS
-                set State:/Network/Global/DNS
-
-                """
+        var snapshots: [String: NSDictionary] = [:]
+        var replacements: [String: NSDictionary] = [:]
+        var removals: [String] = []
+        var recoveredServices: [String] = []
+        for (entity, family) in [("IPv4", "inet"), ("IPv6", "inet6")] {
+            let key = "State:/Network/Global/\(entity)"
+            guard let current = read(key),
+                  current["PrimaryInterface"] as? String == ifname || current["PrimaryService"] as? String == "Spefi"
+            else { continue }
+            snapshots[key] = current
+            let pattern = "State:/Network/Service/[^/]+/\(entity)$"
+            let serviceKeys = SCDynamicStoreCopyKeyList(store, pattern as CFString) as? [String] ?? []
+            let defaultInterface = defaultRouteInterface(family: family)
+            let candidates = serviceKeys.compactMap { serviceKey -> (id: String, router: String)? in
+                guard let defaultInterface, let state = read(serviceKey),
+                      state["InterfaceName"] as? String == defaultInterface,
+                      let router = state["Router"] as? String, !router.isEmpty
+                else { return nil }
+                return (String(serviceKey.split(separator: "/")[3]), router)
             }
-            script += "quit\n"
-            _ = shellScutil(script)
-            logTun("primary handed to \(chosen.iface) (\(chosen.id))")
-            return
+            if let iface = defaultInterface, candidates.count == 1, let candidate = candidates.first {
+                replacements[key] = [
+                    "PrimaryInterface": iface, "PrimaryService": candidate.id, "Router": candidate.router,
+                ] as NSDictionary
+                recoveredServices.append(candidate.id)
+            } else {
+                removals.append(key)
+            }
         }
 
-        _ = shellScutil("""
-        get State:/Network/Global/IPv4
-        d.remove PrimaryInterface
-        d.remove PrimaryService
-        set State:/Network/Global/IPv4
-        remove State:/Network/Global/DNS
-        quit
+        let dnsKey = "State:/Network/Global/DNS"
+        if let dns = read(dnsKey),
+           dns["InterfaceName"] as? String == ifname ||
+           (dns["InterfaceName"] == nil && !previousServers.isEmpty &&
+            dns["ServerAddresses"] as? [String] == previousServers) {
+            snapshots[dnsKey] = dns
+            let currentService = ["IPv4", "IPv6"].compactMap { entity -> String? in
+                let key = "State:/Network/Global/\(entity)"
+                guard snapshots[key] == nil else { return nil }
+                return read(key)?["PrimaryService"] as? String
+            }.first
+            if let service = currentService ?? recoveredServices.first,
+               let replacement = ["Setup", "State"].lazy.compactMap({ read("\($0):/Network/Service/\(service)/DNS") })
+                   .first(where: { !($0["ServerAddresses"] as? [String] ?? []).isEmpty }) {
+                replacements[dnsKey] = replacement
+            } else {
+                removals.append(dnsKey)
+            }
+        }
 
-        """)
-        logTun("cleared stale primary \(primaryIf ?? ifname); no live Wi-Fi service yet")
+        // configd may publish the replacement while we inspect the routing table.
+        for (key, snapshot) in snapshots where read(key) != snapshot {
+            replacements.removeValue(forKey: key)
+            removals.removeAll { $0 == key }
+        }
+        if !replacements.isEmpty || !removals.isEmpty {
+            _ = SCDynamicStoreSetMultiple(store, replacements as CFDictionary, removals as CFArray, nil)
+        }
     }
 
     private func flushResolver() {
@@ -262,32 +253,12 @@ final class RouteKeeper {
         logTun("resolver flushed for \(ifname)")
     }
 
-    private func interfaceIsActive(_ iface: String) -> Bool {
-        runTool("/sbin/ifconfig", [iface]).1.contains("status: active")
-    }
-
-    private func defaultRouteInterface() -> String? {
-        let out = runTool("/sbin/route", ["-n", "get", "-inet", "default"]).1
-        for line in out.split(separator: "\n") {
+    private func defaultRouteInterface(family: String) -> String? {
+        let (status, output) = runTool("/sbin/route", ["-n", "get", "-" + family, "default"])
+        guard status == 0 else { return nil }
+        for line in output.split(separator: "\n") {
             let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2 && parts[0] == "interface" && parts[1] != ifname { return parts[1] }
-        }
-        return nil
-    }
-
-    private func scutilList(_ pattern: String) -> [String] {
-        let out = shellScutil("list \(pattern)\nquit\n")
-        return out.split(separator: "\n").compactMap { line in
-            guard let eq = line.firstIndex(of: "=") else { return nil }
-            let key = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-            return key.isEmpty ? nil : key
-        }
-    }
-
-    private func scutilValue(_ text: String, _ key: String) -> String? {
-        for line in text.split(separator: "\n") {
-            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2 && parts[0] == key && !parts[1].isEmpty { return parts[1] }
+            if parts.count == 2, parts[0] == "interface", parts[1] != ifname { return parts[1] }
         }
         return nil
     }
@@ -303,8 +274,8 @@ final class RouteKeeper {
         do { try process.run() } catch { return "\(error)" }
         input.fileHandleForWriting.write(Data(script.utf8))
         input.fileHandleForWriting.closeFile()
-        process.waitUntilExit()
         let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         return String(data: data, encoding: .utf8) ?? ""
     }
 }

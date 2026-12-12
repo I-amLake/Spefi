@@ -184,11 +184,22 @@ do {
     exit(1)
 }
 
-Thread(block: controlLoop).start()
 writeStatus()
 
+let routeLock = NSLock()
 var keeper: RouteKeeper?
+
+func installRoutes(_ routes: RouteKeeper) throws {
+    routeLock.lock()
+    defer { routeLock.unlock() }
+    guard !isGracefulStopping() else { throw LinkError.message("Stopping") }
+    keeper = routes
+    try routes.install()
+}
+
 func teardownRoutes() {
+    routeLock.lock()
+    defer { routeLock.unlock() }
     keeper?.restore()
     keeper = nil
 }
@@ -272,6 +283,7 @@ func gracefulStop(reason: String, notifyPhone: Bool = true) {
     detail = "Disconnected. Routes are removed by the helper."
     writeStatus()
     try? FileManager.default.removeItem(atPath: pidPath)
+    utun.closeFd()
     exit(0)
 }
 
@@ -281,6 +293,7 @@ termSource.resume()
 let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue.global(qos: .userInitiated))
 intSource.setEventHandler { gracefulStop(reason: "SIGINT") }
 intSource.resume()
+Thread(block: controlLoop).start()
 
 var reconnectFailures = 0
 var crispHello = !useAdb
@@ -380,8 +393,7 @@ while stopFlag == 0 {
 
     let routes = RouteKeeper(ifname: utun.name, dnsMode: dnsMode)
     do {
-        try routes.install()
-        keeper = routes
+        try installRoutes(routes)
     } catch {
         link.close()
         state = "error"
@@ -491,6 +503,13 @@ recvMbps = 0.0
 if isGracefulStopping() {
     while true { Thread.sleep(forTimeInterval: 0.25) }
 }
+stopLock.lock()
+if stopStarted {
+    stopLock.unlock()
+    while true { Thread.sleep(forTimeInterval: 0.25) }
+}
+stopStarted = true
+stopLock.unlock()
 state = "stopping"
 detail = stopFlag != 0 ? "routes restored" : detail
 writeStatus()

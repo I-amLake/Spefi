@@ -14,6 +14,17 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.06",
+    title: "Wi-Fi Recovery After Disconnect",
+    platforms: ["macOS", "Website"],
+    concise: [
+      "Spefi clears its stale network settings when you disconnect so Wi-Fi or Ethernet can take over",
+      "Fixed a route sweep mismatch that left 128.0/1 and stale carrier DNS behind after teardown",
+    ],
+    detailed:
+      "Routes.swift now disarms async carrier DNS updates at the start of restore(), deletes 128.0/1 alongside 0/1, brings the utun interface down and deletes its 10.66.66.1 / fd66:66::1 addresses, repairs stale IPv4 and IPv6 primary entries using the active default route for each family, and replaces or removes stale Spefi DNS before flushing mDNSResponder. main.swift also closes the utun file descriptor during gracefulStop.",
+  },
+  {
     version: "3.05",
     title: "Carrier Labels & DNS Fixes",
     platforms: ["macOS", "Android", "Website"],
@@ -422,7 +433,7 @@ export function VersionArchive() {
   return (
     <section id="archive" className="mt-16">
       <p className="stamp">Archive</p>
-      <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">Every release, from 3.05 back to 1.0.</h2>
+      <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">Every release, from 3.06 back to 1.0.</h2>
       <p className="mt-4 max-w-3xl text-sm leading-relaxed text-steel sm:text-base">
         The cause, the behavior, and which side of the cable changed. Search a version, a file, or a symptom.
       </p>

@@ -1,10 +1,10 @@
 {
-  "version": "3.05",
+  "version": "3.06",
   "macos": {
-    "version": "3.05",
-    "build": 305,
+    "version": "3.06",
+    "build": 306,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Displays global carrier names from the US, UK, India, and Japan, and fixes the Google IPv6 DNS hint."
+    "notes": "Fixes Wi-Fi staying offline after disconnecting Spefi by restoring IPv6, gateway router, DNS, and 128.0/1 routes cleanly."
   },
   "android": {
     "version": "3.05",
