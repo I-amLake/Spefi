@@ -194,7 +194,7 @@ final class RouteKeeper {
 
         // configd owns Global/*. Give it time to react to service removal and
         // interface detach. Only fall back when Spefi's state actually lingers.
-        let previous = Set(previousServers.map { $0.lowercased() })
+        let previous = Set(previousServers.map(Self.canonicalIP))
         let deadline = DispatchTime.now() + .milliseconds(350)
         var snapshot = globalSettings(store)
         while true {
@@ -259,8 +259,28 @@ final class RouteKeeper {
         _ = SCDynamicStoreSetMultiple(store, replacements as CFDictionary, removals as CFArray, nil)
     }
 
+    static func canonicalIP(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.utf8.contains(0) else { return trimmed.lowercased() }
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, trimmed, &addr4) == 1 {
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            if inet_ntop(AF_INET, &addr4, &buf, socklen_t(buf.count)) != nil {
+                return String(cString: buf)
+            }
+        }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, trimmed, &addr6) == 1 {
+            var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            if inet_ntop(AF_INET6, &addr6, &buf, socklen_t(buf.count)) != nil {
+                return String(cString: buf).lowercased()
+            }
+        }
+        return trimmed.lowercased()
+    }
+
     private static func resolvers(_ dns: NSDictionary) -> Set<String> {
-        Set((dns["ServerAddresses"] as? [String] ?? []).map { $0.lowercased() })
+        Set((dns["ServerAddresses"] as? [String] ?? []).map(canonicalIP))
     }
 
     static func isStaleDNS(

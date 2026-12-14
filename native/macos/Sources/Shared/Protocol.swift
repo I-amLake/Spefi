@@ -24,6 +24,12 @@ enum SpefiProto {
     static let uploadCreditCapability: UInt8 = 1
 }
 
+enum RelayPriority {
+    case control
+    case realtimeUdp
+    case bulk
+}
+
 struct Frame {
     var type: UInt8
     var id: UInt32
@@ -52,6 +58,74 @@ func encodeFrame(type: UInt8, id: UInt32, payload: [UInt8]) -> [UInt8] {
         frame.replaceSubrange(9..<frame.count, with: payload)
     }
     return frame
+}
+
+/// Cursor-based O(1) frame extractor for streaming USB reads. Avoids O(N)
+/// `removeFirst` memmoves when a single 32 KB bulk read carries many frames.
+struct FrameBuffer {
+    private var storage = [UInt8]()
+    private var offset = 0
+
+    var availableBytes: Int { storage.count - offset }
+
+    mutating func append(_ bytes: UnsafeBufferPointer<UInt8>, count: Int) {
+        guard count > 0, let base = bytes.baseAddress else { return }
+        if offset == storage.count {
+            storage.removeAll(keepingCapacity: true)
+            offset = 0
+        }
+        storage.append(contentsOf: UnsafeBufferPointer(start: base, count: count))
+    }
+
+    mutating func append(_ slice: ArraySlice<UInt8>) {
+        guard !slice.isEmpty else { return }
+        if offset == storage.count {
+            storage.removeAll(keepingCapacity: true)
+            offset = 0
+        }
+        storage.append(contentsOf: slice)
+    }
+
+    mutating func clear() {
+        storage.removeAll(keepingCapacity: true)
+        offset = 0
+    }
+
+    func hasCompleteFrame() -> Bool {
+        let avail = availableBytes
+        if avail < 4 { return false }
+        let bodyLen = Int(read32(storage, offset))
+        if bodyLen < 5 || bodyLen > SpefiProto.maxBody { return true }
+        return avail >= 4 + bodyLen
+    }
+
+    mutating func takeFrame() throws -> Frame? {
+        let avail = availableBytes
+        if avail < 4 { return nil }
+        let bodyLen = Int(read32(storage, offset))
+        if bodyLen < 5 || bodyLen > SpefiProto.maxBody {
+            throw LinkError.message("bad frame length \(bodyLen)")
+        }
+        let total = 4 + bodyLen
+        if avail < total { return nil }
+        let type = storage[offset + 4]
+        let id = read32(storage, offset + 5)
+        let payload: [UInt8]
+        if bodyLen == 5 {
+            payload = []
+        } else {
+            payload = Array(storage[(offset + 9)..<(offset + total)])
+        }
+        offset += total
+        if offset == storage.count {
+            storage.removeAll(keepingCapacity: true)
+            offset = 0
+        } else if offset >= 32 * 1024 {
+            storage.removeSubrange(0..<offset)
+            offset = 0
+        }
+        return Frame(type: type, id: id, payload: payload)
+    }
 }
 
 /// Pulls one frame out of an in-memory buffer. Returns nil when the buffer

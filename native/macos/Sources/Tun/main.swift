@@ -65,6 +65,7 @@ while index < CommandLine.arguments.count {
 
 let statusPath = "/tmp/spefi-status.json"
 let logPath = "/tmp/spefi-tun.log"
+let telemetryPath = "/tmp/spefi-telemetry.jsonl"
 
 func logTun(_ msg: String) {
     let ts = ISO8601DateFormatter().string(from: Date())
@@ -82,6 +83,22 @@ func logTun(_ msg: String) {
             try? data.write(to: URL(fileURLWithPath: logPath))
             chmod(logPath, 0o644)
         }
+    }
+}
+
+func appendTelemetry(_ line: String) {
+    if let attrs = try? FileManager.default.attributesOfItem(atPath: telemetryPath),
+       let size = attrs[.size] as? UInt64, size > 512_000 {
+        try? Data().write(to: URL(fileURLWithPath: telemetryPath))
+    }
+    guard let data = (line + "\n").data(using: .utf8) else { return }
+    if let fh = FileHandle(forWritingAtPath: telemetryPath) {
+        fh.seekToEndOfFile()
+        fh.write(data)
+        try? fh.close()
+    } else {
+        try? data.write(to: URL(fileURLWithPath: telemetryPath))
+        chmod(telemetryPath, 0o644)
     }
 }
 var state = "starting"
@@ -241,7 +258,7 @@ func gracefulStop(reason: String, notifyPhone: Bool = true) {
     if notifyPhone, let aoa = cur as? AoaLink {
         do {
             let wrote = try aoa.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
-            logTun("MSG_DISCONNECT wrote \(wrote.bytes) bytes kr=0x\(String(wrote.kr, radix: 16))")
+            logTun("MSG_DISCONNECT wrote \(wrote.bytes) bytes kr=0x\(String(UInt32(bitPattern: wrote.kr), radix: 16))")
             let deadline = Date().addingTimeInterval(0.15)
             while Date() < deadline {
                 ackLock.lock()
@@ -389,6 +406,7 @@ while stopFlag == 0 {
         routes = try installRoutes()
     } catch {
         link.close()
+        if isGracefulStopping() { break }
         state = "error"
         detail = "\(error)"
         writeStatus()
@@ -426,10 +444,17 @@ while stopFlag == 0 {
     let upSince = Date()
     var lastStatusWrite = Date()
     var lastMeterAt = Date()
+    var lastTelemetryAt = Date()
     var lastRxBytes: UInt64 = 0
     var lastPhoneTxBytes: UInt64 = 0
+    var lastLoopNs = DispatchTime.now().uptimeNanoseconds
+    var maxUtunGapMs = 0.0
+    let isoFormatter = ISO8601DateFormatter()
 
     while stopFlag == 0 && !engine.linkDead {
+        let readStartNs = DispatchTime.now().uptimeNanoseconds
+        let gapMs = Double(readStartNs &- lastLoopNs) / 1_000_000.0
+        if gapMs > maxUtunGapMs && gapMs < 5000 { maxUtunGapMs = gapMs }
         do {
             if let packet = try utun.readPacket(), !shouldPauseIngest() {
                 engine.ingest(ip: packet.ip)
@@ -440,6 +465,7 @@ while stopFlag == 0 {
             }
             break
         }
+        lastLoopNs = DispatchTime.now().uptimeNanoseconds
         let now = Date()
         let quiet = now.timeIntervalSince(engine.lastPong)
         let missed = engine.sawPong ? quiet > 30 : now.timeIntervalSince(upSince) > 30
@@ -448,6 +474,28 @@ while stopFlag == 0 {
             logTun("drop: keepalive missed (sawPong=\(engine.sawPong), quiet=\(Int(quiet))s, flows=\(engine.flowCount))")
             engine.requestStop()
             break
+        }
+        if now.timeIntervalSince(lastTelemetryAt) >= 1.0 {
+            lastTelemetryAt = now
+            let t = engine.takeTelemetryInterval()
+            let w = link.takeWriteLatencyStats()
+            let safeCarrier = engine.carrierName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let ts = isoFormatter.string(from: now)
+            let phoneJson = t.hasPhoneTelemetry
+                ? "{\"udpRt\":\(t.phoneUdpRt),\"udpBulk\":\(t.phoneUdpBulk),\"udpDrop\":\(t.phoneUdpDrop),\"writerWaitMaxMs\":\(t.phoneWriterWaitMaxMs),\"usbWriteMaxMs\":\(t.phoneUsbWriteMaxMs)}"
+                : "null"
+            let line = String(
+                format: "{\"ts\":\"%@\",\"carrier\":\"%@\",\"recvMbps\":%.1f,\"usbRttMs\":{\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},\"aoaWriteMs\":{\"p95\":%.2f,\"max\":%.2f,\"udpDrops\":%u},\"utunReadGapMs\":{\"max\":%.1f},\"udp\":{\"txPkts\":%u,\"rxPkts\":%u,\"rxJitterMaxMs\":%.2f,\"flows\":%d},\"tcp\":{\"txBytes\":%llu,\"rxBytes\":%llu,\"flows\":%d},\"phone\":%@}",
+                ts, safeCarrier, recvMbps,
+                t.usbRttP50Ms, t.usbRttP95Ms, t.usbRttMaxMs,
+                w.p95Ms, w.maxMs, w.udpDrops,
+                maxUtunGapMs,
+                t.udpTxPkts, t.udpRxPkts, t.udpRxJitterMaxMs, t.udpFlows,
+                t.tcpTxBytes, t.tcpRxBytes, t.tcpFlows,
+                phoneJson
+            )
+            appendTelemetry(line)
+            maxUtunGapMs = 0.0
         }
         let meterElapsed = now.timeIntervalSince(lastMeterAt)
         if meterElapsed >= 5.0 {

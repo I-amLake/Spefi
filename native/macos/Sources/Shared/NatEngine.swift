@@ -8,8 +8,27 @@ struct FlowKey: Hashable {
     var dstPort: UInt16
 }
 
+struct TelemetryInterval {
+    var usbRttP50Ms: Double = 0
+    var usbRttP95Ms: Double = 0
+    var usbRttMaxMs: Double = 0
+    var udpTxPkts: UInt32 = 0
+    var udpRxPkts: UInt32 = 0
+    var udpRxJitterMaxMs: Double = 0
+    var udpFlows: Int = 0
+    var tcpTxBytes: UInt64 = 0
+    var tcpRxBytes: UInt64 = 0
+    var tcpFlows: Int = 0
+    var phoneUdpRt: UInt32 = 0
+    var phoneUdpBulk: UInt32 = 0
+    var phoneUdpDrop: UInt32 = 0
+    var phoneWriterWaitMaxMs: UInt32 = 0
+    var phoneUsbWriteMaxMs: UInt32 = 0
+    var hasPhoneTelemetry: Bool = false
+}
+
 private struct Effects {
-    var frames: [(UInt8, UInt32, [UInt8])] = []
+    var frames: [(UInt8, UInt32, [UInt8], RelayPriority)] = []
     var packets: [(UInt8, [UInt8])] = []
     var dnsConfig: (carrier: String, servers: [String])? = nil
 }
@@ -37,6 +56,12 @@ final class Flow {
     var opening = false
     var lastActive = Date()
     var stalledSince: Date? = nil
+    // Rolling 1-second outbound UDP rate window for real-time vs. bulk classification.
+    var udpRateWindowStartNs: UInt64 = 0
+    var udpRateWindowBytes: Int = 0
+    // Inbound UDP inter-arrival tracking for gaming jitter telemetry.
+    var lastUdpRxNs: UInt64 = 0
+    var prevUdpInterArrivalMs: Double? = nil
 
     init(id: UInt32, key: FlowKey, udp: Bool, mss: UInt16) {
         self.id = id
@@ -58,6 +83,9 @@ final class NatEngine {
     private static let maxSendBufBytes = 8 * 1024 * 1024
     private static let stallTimeoutSec: TimeInterval = 30
     private static let udpIdleTimeoutSec: TimeInterval = 120
+    private static let realtimeUdpRateLimitBytesPerSec = 512 * 1024
+    private static let pingIntervalSec: TimeInterval = 0.5
+    private static let sweepIntervalSec: TimeInterval = 2.5
 
     let link: RelayLink
     let blockQuic: Bool
@@ -82,8 +110,24 @@ final class NatEngine {
     private let lock = NSLock()
     private var stopped = false
     private var lastPing = Date.distantPast
+    private var lastSweep = Date.distantPast
+    private var lastPingSentNs: UInt64 = 0
     private var usbRxBytes: UInt64 = 0
     private var phoneTxBytes: UInt64 = 0
+
+    // Per-second gaming telemetry accumulators (protected by lock).
+    private var rttSamplesMs: [Double] = []
+    private var intervalUdpTxPkts: UInt32 = 0
+    private var intervalUdpRxPkts: UInt32 = 0
+    private var intervalUdpRxJitterMaxMs: Double = 0
+    private var intervalTcpTxBytes: UInt64 = 0
+    private var intervalTcpRxBytes: UInt64 = 0
+    private var phoneUdpRtAccum: UInt32 = 0
+    private var phoneUdpBulkAccum: UInt32 = 0
+    private var phoneUdpDropAccum: UInt32 = 0
+    private var phoneWriterWaitMaxMs: UInt32 = 0
+    private var phoneUsbWriteMaxMs: UInt32 = 0
+    private var sawPhoneTelemetry = false
 
     init(link: RelayLink, blockQuic: Bool = false) {
         self.link = link
@@ -100,6 +144,51 @@ final class NatEngine {
         lock.lock()
         defer { lock.unlock() }
         return (usbRxBytes, phoneTxBytes)
+    }
+
+    func takeTelemetryInterval() -> TelemetryInterval {
+        lock.lock()
+        var out = TelemetryInterval()
+        if !rttSamplesMs.isEmpty {
+            let sorted = rttSamplesMs.sorted()
+            out.usbRttP50Ms = sorted[sorted.count / 2]
+            let p95Idx = min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))
+            out.usbRttP95Ms = sorted[p95Idx]
+            out.usbRttMaxMs = sorted.last ?? 0
+            rttSamplesMs.removeAll(keepingCapacity: true)
+        }
+        out.udpTxPkts = intervalUdpTxPkts
+        out.udpRxPkts = intervalUdpRxPkts
+        out.udpRxJitterMaxMs = intervalUdpRxJitterMaxMs
+        out.tcpTxBytes = intervalTcpTxBytes
+        out.tcpRxBytes = intervalTcpRxBytes
+        var udpCount = 0
+        var tcpCount = 0
+        for flow in flows.values {
+            if flow.udp { udpCount += 1 } else { tcpCount += 1 }
+        }
+        out.udpFlows = udpCount
+        out.tcpFlows = tcpCount
+        out.phoneUdpRt = phoneUdpRtAccum
+        out.phoneUdpBulk = phoneUdpBulkAccum
+        out.phoneUdpDrop = phoneUdpDropAccum
+        out.phoneWriterWaitMaxMs = phoneWriterWaitMaxMs
+        out.phoneUsbWriteMaxMs = phoneUsbWriteMaxMs
+        out.hasPhoneTelemetry = sawPhoneTelemetry
+
+        intervalUdpTxPkts = 0
+        intervalUdpRxPkts = 0
+        intervalUdpRxJitterMaxMs = 0
+        intervalTcpTxBytes = 0
+        intervalTcpRxBytes = 0
+        phoneUdpRtAccum = 0
+        phoneUdpBulkAccum = 0
+        phoneUdpDropAccum = 0
+        phoneWriterWaitMaxMs = 0
+        phoneUsbWriteMaxMs = 0
+        sawPhoneTelemetry = false
+        lock.unlock()
+        return out
     }
 
     func requestStop() {
@@ -119,23 +208,37 @@ final class NatEngine {
     /// Blocks until the phone link dies or `requestStop` closes it.
     func pumpPhone() {
         while !isStopped() {
-            if Date().timeIntervalSince(lastPing) > 2.5 {
-                lastPing = Date()
+            let now = Date()
+            if now.timeIntervalSince(lastPing) >= Self.pingIntervalSec {
+                lastPing = now
+                let sentNs = DispatchTime.now().uptimeNanoseconds
+                lock.lock()
+                lastPingSentNs = sentNs
+                lock.unlock()
+                var pingPayload = [UInt8](repeating: 0, count: 8)
+                for i in 0..<8 {
+                    pingPayload[i] = UInt8((sentNs >> UInt64((7 - i) * 8)) & 0xFF)
+                }
                 do {
-                    try link.send(type: SpefiProto.ping, id: 0, payload: [])
+                    try link.send(type: SpefiProto.ping, id: 0, payload: pingPayload, priority: .control)
                 } catch {
                     lastError = "ping: \(error)"
                     break
                 }
+            }
+            if now.timeIntervalSince(lastSweep) >= Self.sweepIntervalSec {
+                lastSweep = now
                 sweepFlows()
             }
             if !link.waitReadable(ms: 200) { continue }
             do {
-                let frame = try link.recv()
-                let effects = mutate { effects in
-                    self.handleFrame(frame, effects: &effects)
-                }
-                flush(effects)
+                repeat {
+                    let frame = try link.recv()
+                    let effects = mutate { effects in
+                        self.handleFrame(frame, effects: &effects)
+                    }
+                    flush(effects)
+                } while link.hasBufferedFrame() && !isStopped()
             } catch {
                 lastError = "recv: \(error)"
                 break
@@ -157,22 +260,22 @@ final class NatEngine {
             for flow in snapshot {
                 if flow.udp {
                     if now.timeIntervalSince(flow.lastActive) > Self.udpIdleTimeoutSec {
-                        effects.frames.append((SpefiProto.udpClose, flow.id, []))
+                        effects.frames.append((SpefiProto.udpClose, flow.id, [], .control))
                         self.drop(flow)
                     }
                     continue
                 }
                 if flow.opening && now.timeIntervalSince(flow.lastActive) > 20 {
-                    effects.frames.append((SpefiProto.tcpClose, flow.id, [1]))
+                    effects.frames.append((SpefiProto.tcpClose, flow.id, [1], .control))
                     effects.packets.append((flow.key.af, self.rstPacket(flow)))
                     self.drop(flow)
                 } else if let stalled = flow.stalledSince, !flow.sendBuf.isEmpty,
                           now.timeIntervalSince(stalled) > Self.stallTimeoutSec {
-                    effects.frames.append((SpefiProto.tcpClose, flow.id, [1]))
+                    effects.frames.append((SpefiProto.tcpClose, flow.id, [1], .control))
                     effects.packets.append((flow.key.af, self.rstPacket(flow)))
                     self.drop(flow)
                 } else if now.timeIntervalSince(flow.lastActive) > 600 {
-                    effects.frames.append((SpefiProto.tcpClose, flow.id, [0]))
+                    effects.frames.append((SpefiProto.tcpClose, flow.id, [0], .control))
                     self.drop(flow)
                 }
             }
@@ -190,7 +293,7 @@ final class NatEngine {
 
     private func flush(_ effects: Effects) {
         for frame in effects.frames {
-            try? link.send(type: frame.0, id: frame.1, payload: frame.2)
+            try? link.send(type: frame.0, id: frame.1, payload: frame.2, priority: frame.3)
         }
         for packet in effects.packets {
             onOutgoingPacket?(packet.0, packet.1)
@@ -225,12 +328,37 @@ final class NatEngine {
         case SpefiProto.pong:
             lastPong = Date()
             sawPong = true
+            let nowNs = DispatchTime.now().uptimeNanoseconds
             if frame.payload.count >= 8 {
                 var tx: UInt64 = 0
                 for i in 0..<8 {
                     tx = (tx << 8) | UInt64(frame.payload[i])
                 }
                 phoneTxBytes = tx
+            }
+            var sentNs: UInt64 = lastPingSentNs
+            if frame.payload.count >= 16 {
+                var echoed: UInt64 = 0
+                for i in 8..<16 {
+                    echoed = (echoed << 8) | UInt64(frame.payload[i])
+                }
+                if echoed > 0 && echoed <= nowNs {
+                    sentNs = echoed
+                }
+            }
+            if sentNs > 0 && nowNs >= sentNs {
+                let rttMs = Double(nowNs - sentNs) / 1_000_000.0
+                if rttMs < 10_000, rttSamplesMs.count < 256 {
+                    rttSamplesMs.append(rttMs)
+                }
+            }
+            if frame.payload.count >= 36 {
+                sawPhoneTelemetry = true
+                phoneUdpRtAccum &+= read32(frame.payload, 16)
+                phoneUdpBulkAccum &+= read32(frame.payload, 20)
+                phoneUdpDropAccum &+= read32(frame.payload, 24)
+                phoneWriterWaitMaxMs = max(phoneWriterWaitMaxMs, read32(frame.payload, 28))
+                phoneUsbWriteMaxMs = max(phoneUsbWriteMaxMs, read32(frame.payload, 32))
             }
         case SpefiProto.tcpOpenOk:
             guard let flow = byId[frame.id], flow.opening else { return }
@@ -257,12 +385,13 @@ final class NatEngine {
             drop(flow)
         case SpefiProto.tcpData:
             usbRxBytes &+= UInt64(frame.payload.count)
+            intervalTcpRxBytes &+= UInt64(frame.payload.count)
             guard let flow = byId[frame.id], flow.synAckSent, !flow.serverFin else { return }
             flow.lastActive = Date()
             flow.sendBuf.append(contentsOf: frame.payload)
             flushSend(flow, effects: &effects)
             if flow.sendBuf.count > Self.maxSendBufBytes {
-                effects.frames.append((SpefiProto.tcpClose, flow.id, [1]))
+                effects.frames.append((SpefiProto.tcpClose, flow.id, [1], .control))
                 effects.packets.append((flow.key.af, rstPacket(flow)))
                 drop(flow)
             }
@@ -277,10 +406,27 @@ final class NatEngine {
             flushSend(flow, effects: &effects)
         case SpefiProto.udpData:
             usbRxBytes &+= UInt64(frame.payload.count)
+            intervalUdpRxPkts &+= 1
             guard let flow = byId[frame.id], flow.udp else { return }
             // These are reassembled replies for the local stack. The outbound
             // path MTU must not silently discard large DNS or QUIC responses.
             guard frame.payload.count <= (flow.key.af == 6 ? 65527 : 65507) else { return }
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if flow.lastUdpRxNs > 0 && nowNs >= flow.lastUdpRxNs {
+                let deltaMs = Double(nowNs - flow.lastUdpRxNs) / 1_000_000.0
+                if deltaMs < 1000 {
+                    if let prev = flow.prevUdpInterArrivalMs {
+                        let jitter = abs(deltaMs - prev)
+                        if jitter > intervalUdpRxJitterMaxMs {
+                            intervalUdpRxJitterMaxMs = jitter
+                        }
+                    }
+                    flow.prevUdpInterArrivalMs = deltaMs
+                } else {
+                    flow.prevUdpInterArrivalMs = nil
+                }
+            }
+            flow.lastUdpRxNs = nowNs
             flow.lastActive = Date()
             effects.packets.append((flow.key.af, udpPacket(flow, payload: frame.payload)))
         case SpefiProto.udpClose:
@@ -383,7 +529,7 @@ final class NatEngine {
         if flags & 0x02 != 0 && flags & 0x10 == 0 {
             if let existing = flows[key] {
                 if existing.opening { return }
-                effects.frames.append((SpefiProto.tcpClose, existing.id, [1]))
+                effects.frames.append((SpefiProto.tcpClose, existing.id, [1], .control))
                 drop(existing)
             }
             let parsed = parseSynOptions(segment, dataOff: dataOff)
@@ -403,14 +549,14 @@ final class NatEngine {
             flows[key] = flow
             byId[flow.id] = flow
             let endpoint = endpointPayload(af: af, addr: dst, port: dstPort)
-            effects.frames.append((SpefiProto.tcpOpen, flow.id, endpoint + [SpefiProto.uploadCreditCapability]))
+            effects.frames.append((SpefiProto.tcpOpen, flow.id, endpoint + [SpefiProto.uploadCreditCapability], .control))
             return
         }
 
         guard let flow = flows[key] else { return }
         flow.lastActive = Date()
         if flags & 0x04 != 0 {
-            effects.frames.append((SpefiProto.tcpClose, flow.id, [1]))
+            effects.frames.append((SpefiProto.tcpClose, flow.id, [1], .control))
             drop(flow)
             return
         }
@@ -426,7 +572,8 @@ final class NatEngine {
         if !payload.isEmpty {
             let count = UInt32(payload.count)
             if !flow.clientFin, seq == flow.clientNext, count <= (flow.uploadCredit ?? .max) {
-                effects.frames.append((SpefiProto.tcpData, flow.id, payload))
+                intervalTcpTxBytes &+= UInt64(payload.count)
+                effects.frames.append((SpefiProto.tcpData, flow.id, payload, .bulk))
                 flow.clientNext &+= count
                 if let credit = flow.uploadCredit {
                     flow.uploadCredit = credit - count
@@ -440,7 +587,7 @@ final class NatEngine {
             if finSeq == flow.clientNext && !flow.clientFin {
                 flow.clientFin = true
                 flow.clientNext &+= 1
-                effects.frames.append((SpefiProto.tcpClose, flow.id, [0]))
+                effects.frames.append((SpefiProto.tcpClose, flow.id, [0], .control))
                 sendAck(flow, effects: &effects)
                 if flow.finSent { drop(flow) }
             }
@@ -488,10 +635,21 @@ final class NatEngine {
             nextId &+= 1
             flows[key] = flow
             byId[flow.id] = flow
-            effects.frames.append((SpefiProto.udpOpen, flow.id, endpointPayload(af: af, addr: dst, port: dstPort)))
+            effects.frames.append((SpefiProto.udpOpen, flow.id, endpointPayload(af: af, addr: dst, port: dstPort), .control))
         }
         flow.lastActive = Date()
-        effects.frames.append((SpefiProto.udpData, flow.id, payload))
+        intervalUdpTxPkts &+= 1
+
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        if flow.udpRateWindowStartNs == 0 || nowNs &- flow.udpRateWindowStartNs >= 1_000_000_000 {
+            flow.udpRateWindowStartNs = nowNs
+            flow.udpRateWindowBytes = payload.count
+        } else {
+            flow.udpRateWindowBytes += payload.count
+        }
+        let isRealtime = dstPort == 53 ||
+            (payload.count <= Self.utunMtu && flow.udpRateWindowBytes <= Self.realtimeUdpRateLimitBytesPerSec)
+        effects.frames.append((SpefiProto.udpData, flow.id, payload, isRealtime ? .realtimeUdp : .bulk))
     }
 
     private func icmpPortUnreachable(af: UInt8, origIp: [UInt8], src: [UInt8], dst: [UInt8]) -> [UInt8]? {

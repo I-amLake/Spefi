@@ -5,8 +5,21 @@ protocol RelayLink: AnyObject {
     func hello() throws
     func close()
     func waitReadable(ms: Int32) -> Bool
+    func hasBufferedFrame() -> Bool
     func send(type: UInt8, id: UInt32, payload: [UInt8]) throws
+    func send(type: UInt8, id: UInt32, payload: [UInt8], priority: RelayPriority) throws
     func recv() throws -> Frame
+    func takeWriteLatencyStats() -> (p95Ms: Double, maxMs: Double, udpDrops: UInt32)
+}
+
+extension RelayLink {
+    func hasBufferedFrame() -> Bool { false }
+    func send(type: UInt8, id: UInt32, payload: [UInt8], priority: RelayPriority) throws {
+        try send(type: type, id: id, payload: payload)
+    }
+    func takeWriteLatencyStats() -> (p95Ms: Double, maxMs: Double, udpDrops: UInt32) {
+        (0, 0, 0)
+    }
 }
 
 /// TCP connection to 127.0.0.1. Only the `--adb` debug path uses this.

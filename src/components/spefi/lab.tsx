@@ -324,7 +324,7 @@ function Overview() {
     ["What it is", "A direct USB-C internet link from Android to Mac"],
     ["How", "AOA 2.0. Not a SOCKS5 proxy, and not a hotspot"],
     ["You need", "A cable. Not Wi-Fi, ADB, or Developer Options"],
-    ["Version", "3.07"],
+    ["Version", "3.08"],
     ["URL", "https://spefi.pages.dev"],
   ];
   return (

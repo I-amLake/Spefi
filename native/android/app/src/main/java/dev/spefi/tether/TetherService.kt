@@ -19,6 +19,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.Process
 import android.util.Log
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -258,6 +259,10 @@ class TetherService : Service() {
             }
             accessoryPfd = pfd
             val thread = Thread({
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE)
+                } catch (_: Throwable) {
+                }
                 val session = RelayServer(
                     cellular = binder,
                     onMac = { connected ->

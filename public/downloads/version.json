@@ -1,10 +1,10 @@
 {
-  "version": "3.07",
+  "version": "3.08",
   "macos": {
-    "version": "3.07",
-    "build": 307,
+    "version": "3.08",
+    "build": 308,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Improves network recovery after disconnecting and makes repeated USB tether restarts recover faster."
+    "notes": "Low-latency gaming overhaul: async priority USB writer with 16 KB coalescing, zero-alloc utun buffers, O(1) USB framing, and rolling /tmp/spefi-telemetry.jsonl diagnostics."
   },
   "android": {
     "version": "3.05",

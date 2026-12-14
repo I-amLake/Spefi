@@ -5,6 +5,9 @@ final class Utun {
     private var fd: Int32
     private let readLock = NSLock()
     private let writeLock = NSLock()
+    // Reused scratch buffers eliminate 65 KB per-packet heap allocations on the hot path.
+    private var readBuf = [UInt8](repeating: 0, count: 65536)
+    private var writeBuf = [UInt8](repeating: 0, count: 65540)
     let name: String
 
     private init(fd: Int32, name: String) {
@@ -80,8 +83,7 @@ final class Utun {
         readLock.lock()
         defer { readLock.unlock() }
         guard fd >= 0 else { throw LinkError.message("utun is closed") }
-        var buf = [UInt8](repeating: 0, count: 65536)
-        let n = buf.withUnsafeMutableBytes { raw -> Int in
+        let n = readBuf.withUnsafeMutableBytes { raw -> Int in
             guard let p = raw.baseAddress else { return -1 }
             return Darwin.read(fd, p, raw.count)
         }
@@ -91,25 +93,28 @@ final class Utun {
         }
         if n == 0 { throw LinkError.message("utun disconnected") }
         if n <= 4 { return nil }
-        let ip = Array(buf[4..<n])
+        let ip = Array(readBuf[4..<n])
         let af: UInt8 = (ip[0] >> 4) == 6 ? 6 : 4
         return (af, ip)
     }
 
     func writePacket(ip: [UInt8]) throws {
-        guard let first = ip.first else { return }
+        guard let first = ip.first, ip.count <= 65536 else { return }
         writeLock.lock()
         defer { writeLock.unlock() }
         guard fd >= 0 else { throw LinkError.message("utun is closed") }
-        var frame = [UInt8](repeating: 0, count: 4 + ip.count)
-        frame[3] = (first >> 4) == 6 ? 30 : 2
-        frame.replaceSubrange(4..<frame.count, with: ip)
-        try frame.withUnsafeBytes { raw in
+        let total = 4 + ip.count
+        writeBuf[0] = 0
+        writeBuf[1] = 0
+        writeBuf[2] = 0
+        writeBuf[3] = (first >> 4) == 6 ? 30 : 2
+        writeBuf.replaceSubrange(4..<total, with: ip)
+        try writeBuf.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             var off = 0
             let deadline = DispatchTime.now() + .milliseconds(25)
-            while off < raw.count {
-                let n = Darwin.write(fd, base.advanced(by: off), raw.count - off)
+            while off < total {
+                let n = Darwin.write(fd, base.advanced(by: off), total - off)
                 if n < 0 {
                     if DispatchTime.now() < deadline {
                         if errno == EINTR { continue }

@@ -14,6 +14,17 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.08",
+    title: "Low-Latency Gaming & Live Telemetry",
+    platforms: ["macOS", "Website"],
+    concise: [
+      "Async Mac-to-phone priority USB writer with zero-delay 16 KB batching keeps game UDP ahead of background TCP",
+      "Zero-alloc utun buffers, O(1) USB frame parsing, and rolling /tmp/spefi-telemetry.jsonl latency logging",
+    ],
+    detailed:
+      "Decouples Mac utun reads from blocking USB bulk writes with a 3-lane priority writer (control, real-time UDP, bulk), drains all buffered USB frames per read with an O(1) cursor, reuses utun scratch buffers, and logs 1-second USB RTT, UDP jitter, and throughput snapshots to /tmp/spefi-telemetry.jsonl.",
+  },
+  {
     version: "3.07",
     title: "Faster Restarts & Network Recovery",
     platforms: ["macOS", "Website"],

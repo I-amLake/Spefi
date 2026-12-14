@@ -1,13 +1,34 @@
 import Foundation
 
 /// Framed NAT stream over AOA bulk endpoints.
-/// Every USB read is 32 KB. Frame headers are parsed from `inbox`.
-/// A short read is the Android accessory bug: the rest of that USB packet is dropped.
+/// Every USB read is 32 KB. Frame headers are parsed from `inbox` with an O(1) cursor.
+/// Outbound traffic uses a dedicated priority writer thread with zero-delay 16 KB
+/// coalescing so `utun.readPacket()` never stalls on USB bulk writes.
 final class AoaLink: RelayLink {
+    private static let maxBatchBytes = 16_384
+    private static let maxRealtimeUdpFrames = 64
+    private static let maxBulkQueueBytes = 2 * 1024 * 1024
+
     private var dev: OpaquePointer?
-    private var inbox = [UInt8]()
+    private var inbox = FrameBuffer()
+    private var readScratch = [UInt8](repeating: 0, count: 32 * 1024)
     private var dead = false
     private let writeLock = NSLock()
+
+    // Async Mac -> Phone priority writer state (protected by queueCond).
+    private let queueCond = NSCondition()
+    private var controlQueue = [[UInt8]]()
+    private var controlHead = 0
+    private var realtimeQueue = [[UInt8]]()
+    private var realtimeHead = 0
+    private var bulkQueue = [[UInt8]]()
+    private var bulkHead = 0
+    private var bulkBytes = 0
+    private var writerStarted = false
+    private var writerStopped = false
+    private var asyncWriteError: String?
+    private var writeLatenciesMs = [Double]()
+    private var udpDropCount: UInt32 = 0
 
     private init(dev: OpaquePointer) { self.dev = dev }
 
@@ -59,14 +80,29 @@ final class AoaLink: RelayLink {
                 }
             } catch {
                 if dead { throw error }
-                inbox.removeAll(keepingCapacity: true)
+                inbox.clear()
                 nextHello = clock.systemUptime
             }
         }
         throw LinkError.message("phone did not ack hello")
     }
 
+    func stopAsyncWriter() {
+        queueCond.lock()
+        writerStopped = true
+        controlQueue.removeAll(keepingCapacity: false)
+        controlHead = 0
+        realtimeQueue.removeAll(keepingCapacity: false)
+        realtimeHead = 0
+        bulkQueue.removeAll(keepingCapacity: false)
+        bulkHead = 0
+        bulkBytes = 0
+        queueCond.broadcast()
+        queueCond.unlock()
+    }
+
     func close() {
+        stopAsyncWriter()
         writeLock.lock()
         dead = true
         let current = dev
@@ -80,27 +116,208 @@ final class AoaLink: RelayLink {
     /// True when `recv()` can return without another USB read, or when the
     /// cable is already dead so `recv()` can throw. Does not consume a frame.
     func waitReadable(ms: Int32) -> Bool {
-        if dead || frameReady() { return true }
+        if dead || inbox.hasCompleteFrame() { return true }
         if !readChunk(timeoutMs: ms) { return false }
-        return dead || frameReady()
+        return dead || inbox.hasCompleteFrame()
+    }
+
+    func hasBufferedFrame() -> Bool {
+        !dead && inbox.hasCompleteFrame()
     }
 
     func send(type: UInt8, id: UInt32, payload: [UInt8]) throws {
-        try writeFrame(type: type, id: id, payload: payload, timeoutMs: 10000)
+        let priority: RelayPriority
+        switch type {
+        case SpefiProto.tcpData: priority = .bulk
+        case SpefiProto.udpData: priority = payload.count <= 1400 ? .realtimeUdp : .bulk
+        default: priority = .control
+        }
+        try send(type: type, id: id, payload: payload, priority: priority)
+    }
+
+    func send(type: UInt8, id: UInt32, payload: [UInt8], priority: RelayPriority) throws {
+        let frame = encodeFrame(type: type, id: id, payload: payload)
+        queueCond.lock()
+        defer { queueCond.unlock() }
+        if let err = asyncWriteError {
+            throw LinkError.message(err)
+        }
+        if writerStopped || dead {
+            throw LinkError.message("USB closed")
+        }
+        if !writerStarted {
+            writerStarted = true
+            let thread = Thread { [weak self] in self?.writerLoop() }
+            thread.name = "spefi-aoa-tx"
+            thread.qualityOfService = .userInteractive
+            thread.start()
+        }
+        switch priority {
+        case .control:
+            controlQueue.append(frame)
+        case .realtimeUdp:
+            let queued = realtimeQueue.count - realtimeHead
+            if queued >= Self.maxRealtimeUdpFrames {
+                realtimeHead += 1
+                udpDropCount &+= 1
+                if realtimeHead >= 32 {
+                    realtimeQueue.removeFirst(realtimeHead)
+                    realtimeHead = 0
+                }
+            }
+            realtimeQueue.append(frame)
+        case .bulk:
+            while bulkBytes + frame.count > Self.maxBulkQueueBytes && !writerStopped && !dead && asyncWriteError == nil {
+                queueCond.wait()
+            }
+            if let err = asyncWriteError { throw LinkError.message(err) }
+            if writerStopped || dead { throw LinkError.message("USB closed") }
+            bulkQueue.append(frame)
+            bulkBytes += frame.count
+        }
+        queueCond.signal()
+    }
+
+    func takeWriteLatencyStats() -> (p95Ms: Double, maxMs: Double, udpDrops: UInt32) {
+        queueCond.lock()
+        let samples = writeLatenciesMs
+        writeLatenciesMs.removeAll(keepingCapacity: true)
+        let drops = udpDropCount
+        udpDropCount = 0
+        queueCond.unlock()
+        guard !samples.isEmpty else { return (0, 0, drops) }
+        let sorted = samples.sorted()
+        let p95Idx = min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))
+        return (sorted[p95Idx], sorted.last ?? 0, drops)
+    }
+
+    private func writerLoop() {
+        var batch = [UInt8](repeating: 0, count: Self.maxBatchBytes)
+        while true {
+            var directFrame: [UInt8]? = nil
+            var batchLen = 0
+
+            queueCond.lock()
+            while !writerStopped && !dead && !hasQueuedLocked() {
+                queueCond.wait()
+            }
+            if writerStopped || dead {
+                queueCond.unlock()
+                return
+            }
+            if let first = popNextLocked() {
+                if first.count > Self.maxBatchBytes {
+                    directFrame = first
+                } else {
+                    batch.replaceSubrange(0..<first.count, with: first)
+                    batchLen = first.count
+                    while let nextSize = peekNextSizeLocked(), batchLen + nextSize <= Self.maxBatchBytes {
+                        guard let next = popNextLocked() else { break }
+                        batch.replaceSubrange(batchLen..<(batchLen + next.count), with: next)
+                        batchLen += next.count
+                    }
+                }
+            }
+            queueCond.broadcast()
+            queueCond.unlock()
+
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            do {
+                if let single = directFrame {
+                    try writeRaw(single, count: single.count, timeoutMs: 10000)
+                } else if batchLen > 0 {
+                    try writeRaw(batch, count: batchLen, timeoutMs: 10000)
+                }
+                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
+                queueCond.lock()
+                if writeLatenciesMs.count < 2048 {
+                    writeLatenciesMs.append(elapsedMs)
+                }
+                queueCond.unlock()
+            } catch {
+                queueCond.lock()
+                asyncWriteError = "\(error)"
+                writerStopped = true
+                queueCond.broadcast()
+                queueCond.unlock()
+                return
+            }
+        }
+    }
+
+    private func hasQueuedLocked() -> Bool {
+        controlHead < controlQueue.count || realtimeHead < realtimeQueue.count || bulkHead < bulkQueue.count
+    }
+
+    private func peekNextSizeLocked() -> Int? {
+        if controlHead < controlQueue.count { return controlQueue[controlHead].count }
+        if realtimeHead < realtimeQueue.count { return realtimeQueue[realtimeHead].count }
+        if bulkHead < bulkQueue.count { return bulkQueue[bulkHead].count }
+        return nil
+    }
+
+    private func popNextLocked() -> [UInt8]? {
+        if controlHead < controlQueue.count {
+            let item = controlQueue[controlHead]
+            controlHead += 1
+            if controlHead == controlQueue.count {
+                controlQueue.removeAll(keepingCapacity: true)
+                controlHead = 0
+            } else if controlHead >= 64 {
+                controlQueue.removeFirst(controlHead)
+                controlHead = 0
+            }
+            return item
+        }
+        if realtimeHead < realtimeQueue.count {
+            let item = realtimeQueue[realtimeHead]
+            realtimeHead += 1
+            if realtimeHead == realtimeQueue.count {
+                realtimeQueue.removeAll(keepingCapacity: true)
+                realtimeHead = 0
+            } else if realtimeHead >= 32 {
+                realtimeQueue.removeFirst(realtimeHead)
+                realtimeHead = 0
+            }
+            return item
+        }
+        if bulkHead < bulkQueue.count {
+            let item = bulkQueue[bulkHead]
+            bulkHead += 1
+            bulkBytes -= item.count
+            if bulkHead == bulkQueue.count {
+                bulkQueue.removeAll(keepingCapacity: true)
+                bulkHead = 0
+                bulkBytes = 0
+            } else if bulkHead >= 64 {
+                bulkQueue.removeFirst(bulkHead)
+                bulkHead = 0
+            }
+            return item
+        }
+        return nil
     }
 
     @discardableResult
     func writeFrame(type: UInt8, id: UInt32, payload: [UInt8], timeoutMs: Int32) throws -> (bytes: Int32, kr: Int32) {
+        if type == SpefiProto.disconnect {
+            stopAsyncWriter()
+        }
         let frame = encodeFrame(type: type, id: id, payload: payload)
+        return try writeRaw(frame, count: frame.count, timeoutMs: timeoutMs)
+    }
+
+    @discardableResult
+    private func writeRaw(_ bytes: [UInt8], count: Int, timeoutMs: Int32) throws -> (bytes: Int32, kr: Int32) {
         writeLock.lock()
         defer { writeLock.unlock() }
         guard let dev, !dead else { throw LinkError.message("USB closed") }
-        let n: Int32 = frame.withUnsafeBytes { raw in
+        let n: Int32 = bytes.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return -1 }
-            return spefi_aoa_write(dev, base, Int32(raw.count), timeoutMs)
+            return spefi_aoa_write(dev, base, Int32(count), timeoutMs)
         }
         let kr = spefi_aoa_last_kr(dev)
-        if n != Int32(frame.count) {
+        if n != Int32(count) {
             dead = true
             throw LinkError.message("USB write failed bytes=\(n) kr=0x\(String(UInt32(bitPattern: kr), radix: 16))")
         }
@@ -109,15 +326,15 @@ final class AoaLink: RelayLink {
 
     func recv() throws -> Frame {
         if dead { throw LinkError.message("USB unplugged") }
-        if let frame = try takeFrame(from: &inbox) { return frame }
+        if let frame = try inbox.takeFrame() { return frame }
         throw LinkError.message("USB unplugged")
     }
 
     private func pull(timeoutMs: Int32) throws -> Frame? {
-        if let frame = try takeFrame(from: &inbox) { return frame }
+        if let frame = try inbox.takeFrame() { return frame }
         if !readChunk(timeoutMs: timeoutMs) { return nil }
         if dead { throw LinkError.message("USB unplugged") }
-        return try takeFrame(from: &inbox)
+        return try inbox.takeFrame()
     }
 
     /// Appends one USB transfer. Returns false only on a timeout with no new bytes.
@@ -126,8 +343,7 @@ final class AoaLink: RelayLink {
             dead = true
             return true
         }
-        var chunk = [UInt8](repeating: 0, count: 32 * 1024)
-        let n: Int32 = chunk.withUnsafeMutableBytes { raw in
+        let n: Int32 = readScratch.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress, let dev else { return -1 }
             return spefi_aoa_read(dev, base, Int32(raw.count), timeoutMs)
         }
@@ -136,14 +352,9 @@ final class AoaLink: RelayLink {
             return true
         }
         if n == 0 { return false }
-        inbox.append(contentsOf: chunk[0..<Int(n)])
+        readScratch.withUnsafeBufferPointer { buf in
+            inbox.append(buf, count: Int(n))
+        }
         return true
-    }
-
-    private func frameReady() -> Bool {
-        if inbox.count < 4 { return false }
-        let bodyLen = Int(read32(inbox, 0))
-        if bodyLen < 5 || bodyLen > SpefiProto.maxBody { return true }
-        return inbox.count >= 4 + bodyLen
     }
 }
