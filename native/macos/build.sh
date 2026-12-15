@@ -48,7 +48,7 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/Spefi.app"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname Spefi -srcfolder "$STAGE" -ov -format UDZO "../../public/downloads/Spefi.dmg"
+hdiutil create -volname Spefi -srcfolder "$STAGE" -ov -format UDZO "${SPEFI_DMG_OUTPUT:-../../public/downloads/Spefi.dmg}"
 
 echo "Built $APP"
 echo "IOKit is linked into spefi-tun. No USB entitlement is required for this ad-hoc, unsandboxed helper."

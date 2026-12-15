@@ -27,10 +27,10 @@ jobs:
         run: native/macos/test.sh
       - name: Build and verify Spefi.dmg from source
         run: |
-          native/macos/build.sh
-          native/macos/verify-dmg.sh
+          SPEFI_DMG_OUTPUT="$RUNNER_TEMP/Spefi.dmg" native/macos/build.sh
+          native/macos/verify-dmg.sh "$RUNNER_TEMP/Spefi.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: Spefi-dmg
-          path: public/downloads/Spefi.dmg
+          path: ${{ runner.temp }}/Spefi.dmg
           if-no-files-found: error

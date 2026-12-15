@@ -5,7 +5,16 @@ dmg="${1:-$root/public/downloads/Spefi.dmg}"
 manifest="$root/public/downloads/version.json"
 mount_dir="$(mktemp -d)"
 trap 'rmdir "$mount_dir"' EXIT
-hdiutil verify "$dmg" >/dev/null
+for attempt in 1 2 3 4; do
+  if result="$(hdiutil verify "$dmg" 2>&1)"; then
+    break
+  fi
+  if [[ "$attempt" == 4 || "$result" != *"Resource temporarily unavailable"* ]]; then
+    printf '%s\n' "$result" >&2
+    exit 1
+  fi
+  sleep 2
+done
 hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg" >/dev/null
 trap 'hdiutil detach "$mount_dir" >/dev/null && rmdir "$mount_dir"' EXIT
 app="$mount_dir/Spefi.app"
