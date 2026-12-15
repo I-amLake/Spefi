@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.82",
+    title: "Gaming Fixes & Tether Stability",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "The Mac sends queued upload data before closing each TCP connection",
+      "Android gives small, low-rate UDP flows priority during downloads",
+      "Tether diagnostics report measured USB round trips and show when timing data is unavailable",
+    ],
+    detailed:
+      "Update both apps for phone-side queue and USB timings. The Mac records the session in /tmp/spefi-telemetry.jsonl so you can compare tether delays with in-game stutter.",
+  },
+  {
     version: "3.08",
     title: "Low-Latency Gaming & Live Telemetry",
     platforms: ["macOS", "Website"],

@@ -9,9 +9,9 @@ struct FlowKey: Hashable {
 }
 
 struct TelemetryInterval {
-    var usbRttP50Ms: Double = 0
-    var usbRttP95Ms: Double = 0
-    var usbRttMaxMs: Double = 0
+    var usbRttP50Ms: Double?
+    var usbRttP95Ms: Double?
+    var usbRttMaxMs: Double?
     var udpTxPkts: UInt32 = 0
     var udpRxPkts: UInt32 = 0
     var udpRxJitterMaxMs: Double = 0
@@ -56,9 +56,7 @@ final class Flow {
     var opening = false
     var lastActive = Date()
     var stalledSince: Date? = nil
-    // Rolling 1-second outbound UDP rate window for real-time vs. bulk classification.
-    var udpRateWindowStartNs: UInt64 = 0
-    var udpRateWindowBytes: Int = 0
+    var udpPriority: UdpPriority?
     // Inbound UDP inter-arrival tracking for gaming jitter telemetry.
     var lastUdpRxNs: UInt64 = 0
     var prevUdpInterArrivalMs: Double? = nil
@@ -83,7 +81,6 @@ final class NatEngine {
     private static let maxSendBufBytes = 8 * 1024 * 1024
     private static let stallTimeoutSec: TimeInterval = 30
     private static let udpIdleTimeoutSec: TimeInterval = 120
-    private static let realtimeUdpRateLimitBytesPerSec = 512 * 1024
     private static let pingIntervalSec: TimeInterval = 0.5
     private static let sweepIntervalSec: TimeInterval = 2.5
 
@@ -111,7 +108,7 @@ final class NatEngine {
     private var stopped = false
     private var lastPing = Date.distantPast
     private var lastSweep = Date.distantPast
-    private var lastPingSentNs: UInt64 = 0
+    private var outstandingPings: [UInt64] = []
     private var usbRxBytes: UInt64 = 0
     private var phoneTxBytes: UInt64 = 0
 
@@ -151,8 +148,8 @@ final class NatEngine {
         var out = TelemetryInterval()
         if !rttSamplesMs.isEmpty {
             let sorted = rttSamplesMs.sorted()
-            out.usbRttP50Ms = sorted[sorted.count / 2]
-            let p95Idx = min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))
+            out.usbRttP50Ms = sorted[(sorted.count - 1) / 2]
+            let p95Idx = min(sorted.count - 1, Int(ceil(Double(sorted.count) * 0.95)) - 1)
             out.usbRttP95Ms = sorted[p95Idx]
             out.usbRttMaxMs = sorted.last ?? 0
             rttSamplesMs.removeAll(keepingCapacity: true)
@@ -213,7 +210,8 @@ final class NatEngine {
                 lastPing = now
                 let sentNs = DispatchTime.now().uptimeNanoseconds
                 lock.lock()
-                lastPingSentNs = sentNs
+                if outstandingPings.count == 64 { outstandingPings.removeFirst() }
+                outstandingPings.append(sentNs)
                 lock.unlock()
                 var pingPayload = [UInt8](repeating: 0, count: 8)
                 for i in 0..<8 {
@@ -336,20 +334,13 @@ final class NatEngine {
                 }
                 phoneTxBytes = tx
             }
-            var sentNs: UInt64 = lastPingSentNs
             if frame.payload.count >= 16 {
-                var echoed: UInt64 = 0
-                for i in 8..<16 {
-                    echoed = (echoed << 8) | UInt64(frame.payload[i])
-                }
-                if echoed > 0 && echoed <= nowNs {
-                    sentNs = echoed
-                }
-            }
-            if sentNs > 0 && nowNs >= sentNs {
-                let rttMs = Double(nowNs - sentNs) / 1_000_000.0
-                if rttMs < 10_000, rttSamplesMs.count < 256 {
-                    rttSamplesMs.append(rttMs)
+                let echoed = UInt64(read32(frame.payload, 8)) << 32 | UInt64(read32(frame.payload, 12))
+                if echoed <= nowNs, let index = outstandingPings.firstIndex(of: echoed) {
+                    outstandingPings.removeFirst(index + 1)
+                    if rttSamplesMs.count < 256 {
+                        rttSamplesMs.append(Double(nowNs - echoed) / 1_000_000)
+                    }
                 }
             }
             if frame.payload.count >= 36 {
@@ -641,14 +632,8 @@ final class NatEngine {
         intervalUdpTxPkts &+= 1
 
         let nowNs = DispatchTime.now().uptimeNanoseconds
-        if flow.udpRateWindowStartNs == 0 || nowNs &- flow.udpRateWindowStartNs >= 1_000_000_000 {
-            flow.udpRateWindowStartNs = nowNs
-            flow.udpRateWindowBytes = payload.count
-        } else {
-            flow.udpRateWindowBytes += payload.count
-        }
-        let isRealtime = dstPort == 53 ||
-            (payload.count <= Self.utunMtu && flow.udpRateWindowBytes <= Self.realtimeUdpRateLimitBytesPerSec)
+        if flow.udpPriority == nil { flow.udpPriority = UdpPriority() }
+        let isRealtime = flow.udpPriority?.isRealtime(port: dstPort, bytes: payload.count, now: nowNs) ?? false
         effects.frames.append((SpefiProto.udpData, flow.id, payload, isRealtime ? .realtimeUdp : .bulk))
     }
 

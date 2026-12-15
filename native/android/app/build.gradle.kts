@@ -11,8 +11,8 @@ android {
         applicationId = "dev.spefi.tether"
         minSdk = 26
         targetSdk = 35
-        versionCode = 305
-        versionName = "3.05"
+        versionCode = 382
+        versionName = "3.82"
     }
 
     buildTypes {

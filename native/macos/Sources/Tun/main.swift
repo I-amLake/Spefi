@@ -64,43 +64,17 @@ while index < CommandLine.arguments.count {
 }
 
 let statusPath = "/tmp/spefi-status.json"
-let logPath = "/tmp/spefi-tun.log"
 let telemetryPath = "/tmp/spefi-telemetry.jsonl"
 
+let telemetryQueue = DispatchQueue(label: "dev.spefi.telemetry", qos: .utility)
+let telemetrySlot = DispatchSemaphore(value: 1)
+
 func logTun(_ msg: String) {
+    // --stop can log before the helper's other top-level constants initialize.
     let ts = ISO8601DateFormatter().string(from: Date())
-    let line = "[\(ts)] \(msg)\n"
-    if let attrs = try? FileManager.default.attributesOfItem(atPath: logPath),
-       let size = attrs[.size] as? UInt64, size > 200_000 {
-        try? Data().write(to: URL(fileURLWithPath: logPath))
-    }
-    if let data = line.data(using: .utf8) {
-        if let fh = FileHandle(forWritingAtPath: logPath) {
-            fh.seekToEndOfFile()
-            fh.write(data)
-            try? fh.close()
-        } else {
-            try? data.write(to: URL(fileURLWithPath: logPath))
-            chmod(logPath, 0o644)
-        }
-    }
+    BoundedLog.append("[\(ts)] \(msg)", path: "/tmp/spefi-tun.log", limit: 200_000)
 }
 
-func appendTelemetry(_ line: String) {
-    if let attrs = try? FileManager.default.attributesOfItem(atPath: telemetryPath),
-       let size = attrs[.size] as? UInt64, size > 512_000 {
-        try? Data().write(to: URL(fileURLWithPath: telemetryPath))
-    }
-    guard let data = (line + "\n").data(using: .utf8) else { return }
-    if let fh = FileHandle(forWritingAtPath: telemetryPath) {
-        fh.seekToEndOfFile()
-        fh.write(data)
-        try? fh.close()
-    } else {
-        try? data.write(to: URL(fileURLWithPath: telemetryPath))
-        chmod(telemetryPath, 0o644)
-    }
-}
 var state = "starting"
 var detail = "starting relay"
 var ifname = ""
@@ -479,22 +453,28 @@ while stopFlag == 0 {
             lastTelemetryAt = now
             let t = engine.takeTelemetryInterval()
             let w = link.takeWriteLatencyStats()
-            let safeCarrier = engine.carrierName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            let ts = isoFormatter.string(from: now)
-            let phoneJson = t.hasPhoneTelemetry
-                ? "{\"udpRt\":\(t.phoneUdpRt),\"udpBulk\":\(t.phoneUdpBulk),\"udpDrop\":\(t.phoneUdpDrop),\"writerWaitMaxMs\":\(t.phoneWriterWaitMaxMs),\"usbWriteMaxMs\":\(t.phoneUsbWriteMaxMs)}"
-                : "null"
-            let line = String(
-                format: "{\"ts\":\"%@\",\"carrier\":\"%@\",\"recvMbps\":%.1f,\"usbRttMs\":{\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},\"aoaWriteMs\":{\"p95\":%.2f,\"max\":%.2f,\"udpDrops\":%u},\"utunReadGapMs\":{\"max\":%.1f},\"udp\":{\"txPkts\":%u,\"rxPkts\":%u,\"rxJitterMaxMs\":%.2f,\"flows\":%d},\"tcp\":{\"txBytes\":%llu,\"rxBytes\":%llu,\"flows\":%d},\"phone\":%@}",
-                ts, safeCarrier, recvMbps,
-                t.usbRttP50Ms, t.usbRttP95Ms, t.usbRttMaxMs,
-                w.p95Ms, w.maxMs, w.udpDrops,
-                maxUtunGapMs,
-                t.udpTxPkts, t.udpRxPkts, t.udpRxJitterMaxMs, t.udpFlows,
-                t.tcpTxBytes, t.tcpRxBytes, t.tcpFlows,
-                phoneJson
-            )
-            appendTelemetry(line)
+            if telemetrySlot.wait(timeout: .now()) == .success {
+                let row: [String: Any] = [
+                    "ts": isoFormatter.string(from: now), "carrier": engine.carrierName, "recvMbps": recvMbps,
+                    "usbRttMs": ["p50": t.usbRttP50Ms as Any, "p95": t.usbRttP95Ms as Any, "max": t.usbRttMaxMs as Any],
+                    "aoaWriteMs": ["p95": (w.maxMs > 0 ? w.p95Ms : nil) as Any,
+                                   "max": (w.maxMs > 0 ? w.maxMs : nil) as Any, "udpDrops": w.udpDrops],
+                    "utunReadGapMs": ["max": maxUtunGapMs],
+                    "udp": ["txPkts": t.udpTxPkts, "rxPkts": t.udpRxPkts,
+                            "rxJitterMaxMs": t.udpRxJitterMaxMs, "flows": t.udpFlows],
+                    "tcp": ["txBytes": t.tcpTxBytes, "rxBytes": t.tcpRxBytes, "flows": t.tcpFlows],
+                    "phone": t.hasPhoneTelemetry ? [
+                        "udpRt": t.phoneUdpRt, "udpBulk": t.phoneUdpBulk, "udpDrop": t.phoneUdpDrop,
+                        "writerWaitMaxMs": t.phoneWriterWaitMaxMs, "usbWriteMaxMs": t.phoneUsbWriteMaxMs,
+                    ] as Any : NSNull(),
+                ]
+                telemetryQueue.async {
+                    defer { telemetrySlot.signal() }
+                    guard let data = try? JSONSerialization.data(withJSONObject: row),
+                          let line = String(data: data, encoding: .utf8) else { return }
+                    BoundedLog.append(line, path: telemetryPath, limit: 512 * 1024)
+                }
+            }
             maxUtunGapMs = 0.0
         }
         let meterElapsed = now.timeIntervalSince(lastMeterAt)

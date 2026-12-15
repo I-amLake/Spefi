@@ -536,8 +536,7 @@ class RelayServer(
                 } catch (_: Throwable) {
                 }
                 val buf = ByteArray(65535)
-                var windowStartNs = System.nanoTime()
-                var windowBytes = 0L
+                val priority = UdpPriority()
                 try {
                     while (alive.get() && !closed) {
                         if (System.nanoTime() - last > UDP_IDLE_TIMEOUT_NS) break
@@ -550,14 +549,7 @@ class RelayServer(
                         val nowNs = System.nanoTime()
                         last = nowNs
                         cellRxBytes.addAndGet(packet.length.toLong())
-                        if (nowNs - windowStartNs >= 1_000_000_000L) {
-                            windowStartNs = nowNs
-                            windowBytes = packet.length.toLong()
-                        } else {
-                            windowBytes += packet.length.toLong()
-                        }
-                        val isRealtime = port == 53 ||
-                            (packet.length <= SMALL_FRAME_BYTES && windowBytes <= REALTIME_UDP_RATE_BYTES_PER_SEC)
+                        val isRealtime = priority.isRealtime(port, packet.length, nowNs)
                         val copy = packet.data.copyOf(packet.length)
                         try {
                             if (isRealtime) {
@@ -615,7 +607,6 @@ class RelayServer(
         private const val CREDIT_BATCH_BYTES = 32 * 1024
         private const val INTERACTIVE_BURST_BYTES = 24 * 1024L
         private const val SMALL_FRAME_BYTES = 1400
-        private const val REALTIME_UDP_RATE_BYTES_PER_SEC = 512 * 1024L
         private const val UDP_SEND_QUEUE_LIMIT = 64
         private const val UDP_QUIC_SEND_QUEUE_LIMIT = 128
         private const val UDP_IDLE_TIMEOUT_NS = 120_000_000_000L

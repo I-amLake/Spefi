@@ -1,15 +1,15 @@
 {
-  "version": "3.08",
+  "version": "3.82",
   "macos": {
-    "version": "3.08",
-    "build": 308,
+    "version": "3.82",
+    "build": 382,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Low-latency gaming overhaul: async priority USB writer with 16 KB coalescing, zero-alloc utun buffers, O(1) USB framing, and rolling /tmp/spefi-telemetry.jsonl diagnostics."
+    "notes": "Keeps queued uploads in order and improves USB gaming diagnostics and disconnect handling."
   },
   "android": {
-    "version": "3.05",
-    "versionCode": 305,
+    "version": "3.82",
+    "versionCode": 382,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Recognizes more carriers using network addresses and search domains. Keeps the phone’s DNS when the carrier is unknown."
+    "notes": "Prioritizes small, low-rate UDP flows during downloads and reports relay timing and packet drops."
   }
 }
