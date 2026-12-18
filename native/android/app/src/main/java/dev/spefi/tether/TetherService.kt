@@ -20,6 +20,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -50,6 +51,9 @@ class TetherService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var accessoryPfd: ParcelFileDescriptor? = null
     private var accessoryThread: Thread? = null
+    private var accessoryOpenedAtMs: Long = 0L
+    private var serviceGeneration: Long = 0L
+    private var pendingRemoteStop: Runnable? = null
     private var detachRegistered = false
     private val gate = Any()
     private val usbGate = Any()
@@ -63,7 +67,7 @@ class TetherService : Service() {
         override fun run() {
             if (!started || remoteStopping) return
             val idle = synchronized(usbGate) {
-                accessoryPfd == null && accessoryThread?.isAlive != true
+                accessoryPfd == null
             }
             if (idle) claimAttached()
             main.postDelayed(this, 1500)
@@ -114,16 +118,7 @@ class TetherService : Service() {
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != UsbManager.ACTION_USB_ACCESSORY_DETACHED) return
-            closeAccessory()
-            publish {
-                it.copy(
-                    macConnected = false,
-                    flows = 0,
-                    sentPct = 0,
-                    sentMbps = 0.0,
-                    detail = "Cable unplugged. Plug it back in. The relay stays awake.",
-                )
-            }
+            closeAccessory(detail = "Cable unplugged. Plug it back in. The relay stays awake.")
         }
     }
 
@@ -135,12 +130,15 @@ class TetherService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        cancelPendingRemoteStop()
         if (intent?.action == ACTION_USB_ACCESSORY_ATTACHED) {
             ensureCore()
             if (accessoryHealthy()) {
-                Log.i(TAG, "USB re-attach ignored; accessory pipe is already open")
+                Log.i(TAG, "USB re-attach ignored; accessory pipe is already healthy")
                 return START_STICKY
             }
+            // Replace a stale unlinked pipe if one is still sitting open.
+            closeAccessory()
             val accessory = accessoryExtra(intent)
             if (accessory != null) openAccessory(accessory) else claimAttached()
             return START_STICKY
@@ -157,10 +155,29 @@ class TetherService : Service() {
         super.onDestroy()
     }
 
+    private fun cancelPendingRemoteStop() {
+        val pending = synchronized(usbGate) {
+            val task = pendingRemoteStop ?: return
+            pendingRemoteStop = null
+            remoteStopping = false
+            task
+        }
+        main.removeCallbacks(pending)
+        // A new start supersedes an explicit stop. Never reuse the retiring reader.
+        closeAccessory(detail = "Waiting for the USB accessory")
+        main.removeCallbacks(accessoryWatchdog)
+        main.postDelayed(accessoryWatchdog, 1500)
+        main.removeCallbacks(metricsTicker)
+        main.postDelayed(metricsTicker, 5000)
+    }
+
     private fun ensureCore() {
         if (started) return
+        synchronized(usbGate) {
+            serviceGeneration += 1
+            remoteStopping = false
+        }
         started = true
-        remoteStopping = false
         promoteToForeground("Starting cellular relay")
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spefi:tether").apply {
@@ -208,6 +225,7 @@ class TetherService : Service() {
     private fun startAdbRelay() {
         if (relay != null) return
         val binder = cellular ?: return
+        val gen = synchronized(usbGate) { serviceGeneration }
         val server = RelayServer(
             cellular = binder,
             onMac = { connected ->
@@ -221,8 +239,8 @@ class TetherService : Service() {
                 }
             },
             onFlows = { n -> publish { it.copy(flows = n) } },
-            onRemoteDisconnect = { noteRemoteDisconnect() },
-            onLinkClosed = { noteLinkClosed() },
+            onRemoteDisconnect = { noteRemoteDisconnect(gen) },
+            onLinkClosed = { noteLinkClosed(gen) },
         )
         relay = server
         server.startAdbFallback()
@@ -230,8 +248,11 @@ class TetherService : Service() {
     }
 
     private fun accessoryHealthy(): Boolean {
+        val now = SystemClock.elapsedRealtime()
         synchronized(usbGate) {
-            return accessoryPfd != null && accessoryThread?.isAlive == true
+            if (accessoryPfd == null || accessoryThread?.isAlive != true) return false
+            // Protect live sessions (charging-limit re-dispatch) and ignore burst duplicates within 2s.
+            return snapshot.macConnected || (now - accessoryOpenedAtMs) < 2_000L
         }
     }
 
@@ -243,98 +264,127 @@ class TetherService : Service() {
         }
     }
 
-    private fun openAccessory(accessory: UsbAccessory) {
-        val binder = cellular ?: return
-        synchronized(usbGate) {
-            if (accessoryThread?.isAlive == true) return
-            val usb = getSystemService(UsbManager::class.java)
-            if (!usb.hasPermission(accessory)) {
-                publish { it.copy(detail = "Accept the USB accessory prompt, then tap start again.") }
-                return
-            }
-            val pfd = usb.openAccessory(accessory)
-            if (pfd == null) {
-                publish { it.copy(detail = "Could not open the USB accessory.") }
-                return
-            }
-            accessoryPfd = pfd
-            val thread = Thread({
-                try {
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE)
-                } catch (_: Throwable) {
-                }
-                val session = RelayServer(
-                    cellular = binder,
-                    onMac = { connected ->
-                        if (connected) {
-                            lastCellRx = 0
-                            lastUsbTx = 0
-                            lastMeterNs = System.nanoTime()
-                        }
-                        publish {
-                            it.copy(
-                                macConnected = connected,
-                                flows = if (connected) it.flows else 0,
-                                sentPct = if (connected) 100 else 0,
-                                sentMbps = if (connected) it.sentMbps else 0.0,
-                            )
-                        }
-                    },
-                    onFlows = { n -> publish { it.copy(flows = n) } },
-                    onBroken = { closeAccessory() },
-                    onRemoteDisconnect = { noteRemoteDisconnect() },
-                    onLinkClosed = { noteLinkClosed() },
-                )
-                activeSession = session
-                try {
-                    val input = FileInputStream(pfd.fileDescriptor)
-                    val output = FileOutputStream(pfd.fileDescriptor)
-                    val reader = AccessoryReader(input)
-                    publish { it.copy(detail = "USB accessory open") }
-                    session.serveConnection({ reader.readFrame() }, output)
-                } catch (e: Exception) {
-                    Log.i(TAG, "accessory ended: ${e.message}")
-                } finally {
-                    if (activeSession === session) activeSession = null
-                    closeAccessory()
-                    synchronized(usbGate) {
-                        if (accessoryThread === Thread.currentThread()) {
-                            accessoryThread = null
-                        }
-                    }
-                    if (!remoteStopping) {
-                        publish {
-                            it.copy(
-                                macConnected = false,
-                                flows = 0,
-                                sentPct = 0,
-                                sentMbps = 0.0,
-                                detail = "",
-                            )
-                        }
-                    }
-                }
-            }, "spefi-aoa")
-            accessoryThread = thread
-            thread.start()
+    // All USB session swaps and their visible effects run on the main looper.
+    // Check ownership when the callback runs, even if it was queued before a reattach.
+    private fun postAccessory(pfd: ParcelFileDescriptor, action: () -> Unit) {
+        main.post {
+            if (started && !remoteStopping && accessoryPfd === pfd) action()
         }
     }
 
-    private fun closeAccessory() {
-        val pfd: ParcelFileDescriptor?
+    private fun openAccessory(accessory: UsbAccessory) {
+        val binder = cellular ?: return
+        var detailMsg: String? = null
         synchronized(usbGate) {
-            pfd = accessoryPfd
-            accessoryPfd = null
+            if (!started || remoteStopping || accessoryPfd != null) return
+            val usb = getSystemService(UsbManager::class.java)
+            if (!usb.hasPermission(accessory)) {
+                detailMsg = "Accept the USB accessory prompt, then tap start again."
+            } else {
+                val pfd = try {
+                    usb.openAccessory(accessory)
+                } catch (e: Exception) {
+                    Log.i(TAG, "accessory open will retry: ${e.message}")
+                    null
+                }
+                if (pfd == null) {
+                    detailMsg = "Could not open the USB accessory."
+                } else {
+                    val gen = serviceGeneration
+                    accessoryPfd = pfd
+                    accessoryOpenedAtMs = SystemClock.elapsedRealtime()
+                    val session = RelayServer(
+                        cellular = binder,
+                        onMac = { connected -> postAccessory(pfd) {
+                            if (connected) {
+                                lastCellRx = 0
+                                lastUsbTx = 0
+                                lastMeterNs = System.nanoTime()
+                            }
+                            publish {
+                                it.copy(
+                                    macConnected = connected,
+                                    flows = if (connected) it.flows else 0,
+                                    sentPct = if (connected) 100 else 0,
+                                    sentMbps = if (connected) it.sentMbps else 0.0,
+                                )
+                            }
+                        } },
+                        onFlows = { n ->
+                            postAccessory(pfd) { publish { it.copy(flows = n) } }
+                        },
+                        onBroken = {
+                            main.post { closeAccessory(pfd, "USB link interrupted. Waiting for Mac.") }
+                        },
+                        onRemoteDisconnect = { noteRemoteDisconnect(gen, pfd) },
+                        // The reader's finally block handles EOF and non-command disconnects.
+                    )
+                    activeSession = session
+                    val thread = Thread({
+                        try {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE)
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            val input = FileInputStream(pfd.fileDescriptor)
+                            val output = FileOutputStream(pfd.fileDescriptor)
+                            val reader = AccessoryReader(input)
+                            postAccessory(pfd) {
+                                publish { it.copy(detail = "USB accessory open") }
+                            }
+                            session.serveConnection({ reader.readFrame() }, output)
+                        } catch (e: Exception) {
+                            Log.i(TAG, "accessory ended: ${e.message}")
+                        } finally {
+                            main.post { closeAccessory(pfd, "USB link closed. Waiting for Mac.") }
+                        }
+                    }, "spefi-aoa")
+                    accessoryThread = thread
+                    thread.start()
+                }
+            }
         }
+        if (detailMsg != null) {
+            publish { it.copy(detail = detailMsg!!) }
+        }
+    }
+
+    // Never hold usbGate across blocking close() or publish() calls, and never
+    // let a delayed callback from a previous reader close a newer session's pipe.
+    private fun closeAccessory(expected: ParcelFileDescriptor? = null, detail: String? = null): Thread? {
+        val pfd: ParcelFileDescriptor?
+        val session: RelayServer?
+        val thread: Thread?
+        val shouldPublish: Boolean
+        synchronized(usbGate) {
+            if (expected != null && accessoryPfd !== expected) return null
+            pfd = accessoryPfd
+            session = activeSession
+            thread = accessoryThread
+            if (pfd == null && session == null && thread == null) return null
+            activeSession = null
+            accessoryPfd = null
+            accessoryThread = null
+            accessoryOpenedAtMs = 0L
+            shouldPublish = detail != null && started && !remoteStopping
+        }
+        session?.cancelAccessory()
         try {
             pfd?.close()
         } catch (_: Exception) {
         }
+        if (shouldPublish && detail != null) {
+            publish {
+                it.copy(macConnected = false, flows = 0, sentPct = 0, sentMbps = 0.0, detail = detail)
+            }
+        }
+        return thread
     }
 
-    private fun noteLinkClosed() {
+    private fun noteLinkClosed(gen: Long) {
         main.post {
-            if (remoteStopping) return@post
+            val active = synchronized(usbGate) { gen == serviceGeneration && started && !remoteStopping }
+            if (!active) return@post
             publish {
                 it.copy(
                     macConnected = false,
@@ -347,12 +397,27 @@ class TetherService : Service() {
         }
     }
 
-    private fun noteRemoteDisconnect() {
-        remoteStopping = true
-        main.post { handleRemoteDisconnect() }
+    private fun noteRemoteDisconnect(gen: Long, expected: ParcelFileDescriptor? = null) {
+        val prev: Runnable?
+        val task = Runnable { handleRemoteDisconnect(gen) }
+        synchronized(usbGate) {
+            if (!started || gen != serviceGeneration) return
+            if (expected != null && accessoryPfd !== expected) return
+            remoteStopping = true
+            prev = pendingRemoteStop
+            pendingRemoteStop = task
+        }
+        if (prev != null) main.removeCallbacks(prev)
+        main.post(task)
     }
 
-    private fun handleRemoteDisconnect() {
+    private fun handleRemoteDisconnect(gen: Long) {
+        val shouldStop = synchronized(usbGate) {
+            if (gen != serviceGeneration || !remoteStopping) return@synchronized false
+            pendingRemoteStop = null
+            true
+        }
+        if (!shouldStop) return
         Log.i(TAG, "Stopping TetherService due to macOS disconnect")
         publish {
             it.copy(
@@ -368,14 +433,19 @@ class TetherService : Service() {
     }
 
     private fun shutdown() {
-        if (!started && relay == null && accessoryThread == null) return
+        if (!started && relay == null && accessoryThread == null && accessoryPfd == null) return
+        val pending: Runnable?
+        synchronized(usbGate) {
+            serviceGeneration += 1
+            pending = pendingRemoteStop
+            pendingRemoteStop = null
+        }
+        if (pending != null) main.removeCallbacks(pending)
         started = false
         main.removeCallbacks(accessoryWatchdog)
         main.removeCallbacks(metricsTicker)
-        activeSession = null
-        closeAccessory()
-        accessoryThread?.join(1500)
-        accessoryThread = null
+        val previousReader = closeAccessory()
+        previousReader?.join(1500)
         relay?.stop()
         relay = null
         cellular?.stop()
@@ -419,7 +489,7 @@ class TetherService : Service() {
         }
         if (notify && changedDetail) {
             main.post {
-                if (started) promoteToForeground(next.detail)
+                if (started && snapshot.detail == next.detail) promoteToForeground(next.detail)
             }
         }
     }

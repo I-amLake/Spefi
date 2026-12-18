@@ -1,15 +1,15 @@
 {
-  "version": "3.82",
+  "version": "3.83",
   "macos": {
-    "version": "3.82",
-    "build": 382,
+    "version": "3.83",
+    "build": 383,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Keeps queued uploads in order and improves USB gaming diagnostics and disconnect handling."
+    "notes": "Spaces out USB retries and shows when Spefi is waiting for the phone or a handshake."
   },
   "android": {
-    "version": "3.82",
-    "versionCode": 382,
+    "version": "3.83",
+    "versionCode": 383,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Prioritizes small, low-rate UDP flows during downloads and reports relay timing and packet drops."
+    "notes": "Keeps the relay ready after unexpected USB interruptions and ignores callbacks from old connections."
   }
 }

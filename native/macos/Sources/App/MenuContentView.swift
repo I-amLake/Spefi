@@ -170,7 +170,7 @@ struct MenuContentView: View {
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(dim)
                 Spacer()
-                Text(model.ifaceName)
+                Text(model.up && model.phoneLinked ? model.ifaceName : "—")
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .foregroundStyle(ink)
                     .lineLimit(1)
@@ -222,12 +222,13 @@ struct MenuContentView: View {
             }
             .padding(.top, 2)
 
-            Text("Wi-Fi Off Safe")
+            let linked = model.up && model.phoneLinked
+            Text(linked ? "Wi-Fi Off Safe" : "Keep Wi-Fi On")
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(live)
+                .foregroundStyle(linked ? live : dim)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(live.opacity(0.45), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke((linked ? live : dim).opacity(0.45), lineWidth: 1))
         }
         .padding(12)
         .background(card)

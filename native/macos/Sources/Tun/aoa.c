@@ -52,27 +52,43 @@ static int is_accessory_pid(int pid) {
     return pid >= 0x2D00 && pid <= 0x2D05;
 }
 
-static int is_hub(io_service_t service) {
+static int is_non_phone_class(io_service_t service) {
     CFTypeRef v = IORegistryEntryCreateCFProperty(service, CFSTR(kUSBDeviceClass), kCFAllocatorDefault, 0);
     int cls = -1;
     if (v && CFGetTypeID(v) == CFNumberGetTypeID()) {
         CFNumberGetValue((CFNumberRef)v, kCFNumberSInt32Type, &cls);
     }
     if (v) CFRelease(v);
-    return cls == kUSBHubClass;
+    switch (cls) {
+        case kUSBHubClass:
+        case kUSBAudioInterfaceClass:
+        case kUSBHIDInterfaceClass:
+        case kUSBPrintingInterfaceClass:
+        case kUSBMassStorageInterfaceClass:
+        case kUSBVideoInterfaceClass:
+            return 1;
+        default:
+            return 0;
+    }
 }
 
-static IOUSBDeviceInterface500 **open_device(io_service_t service, int seize) {
+static IOUSBDeviceInterface500 **open_device(io_service_t service, int seize, IOReturn *kr_out) {
     IOCFPlugInInterface **plugin = NULL;
     SInt32 score = 0;
     IOUSBDeviceInterface500 **dev = NULL;
-    if (IOCreatePlugInInterfaceForService(service, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &plugin, &score) != kIOReturnSuccess || plugin == NULL) {
+    IOReturn kr = IOCreatePlugInInterfaceForService(service, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &plugin, &score);
+    if (kr != kIOReturnSuccess || plugin == NULL) {
+        if (kr_out) *kr_out = kr;
         return NULL;
     }
     (*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID500), (LPVOID *)&dev);
     (*plugin)->Release(plugin);
-    if (dev == NULL) return NULL;
-    IOReturn kr = seize ? (*dev)->USBDeviceOpenSeize(dev) : (*dev)->USBDeviceOpen(dev);
+    if (dev == NULL) {
+        if (kr_out) *kr_out = kIOReturnNoDevice;
+        return NULL;
+    }
+    kr = seize ? (*dev)->USBDeviceOpenSeize(dev) : (*dev)->USBDeviceOpen(dev);
+    if (kr_out) *kr_out = kr;
     if (kr != kIOReturnSuccess) {
         (*dev)->Release(dev);
         return NULL;
@@ -134,27 +150,36 @@ static int send_identity(IOUSBDeviceInterface500 **dev) {
     return 1;
 }
 
-/* Returns 1 if a phone was switched. The device handle is closed before return
-   so the kernel can drop the old enumeration. */
+/* Returns 1 if a phone was switched, -1 if an Android device answered AOA 51
+   but identity/start (52/53) failed, or 0 otherwise. The device handle is
+   closed before return so the kernel can drop the old enumeration. */
 static int switch_one(io_service_t service) {
     int vid = 0, pid = 0;
     if (!vid_pid(service, &vid, &pid)) return 0;
     if (vid == APPLE_VID || vid == 0) return 0;
-    if (is_hub(service)) return 0;
+    if (is_non_phone_class(service)) return 0;
     if (is_accessory_pid(pid) && vid == GOOGLE_VID) return 0;
-    /* Open first so a keyboard is not seized. Seize only if a driver already
-       holds the phone (Android File Transfer is the usual one). */
-    IOUSBDeviceInterface500 **dev = open_device(service, 0);
-    if (dev == NULL) dev = open_device(service, 1);
+    /* Open without seizing first. Only seize if a driver already holds a
+       candidate composite/vendor device (e.g. Android File Transfer). */
+    IOUSBDeviceInterface500 **dev = open_device(service, 0, NULL);
+    if (dev == NULL) dev = open_device(service, 1, NULL);
     if (dev == NULL) return 0;
     UInt16 version = 0;
-    int switched = 0;
-    if (get_protocol(dev, &version) && version >= 1 && send_identity(dev)) switched = 1;
+    int result = 0;
+    if (get_protocol(dev, &version) && version >= 1) {
+        result = send_identity(dev) ? 1 : -1;
+    }
     close_device(dev);
-    return switched;
+    return result;
 }
 
-static IOUSBInterfaceInterface500 **claim_interface0(IOUSBDeviceInterface500 **dev, UInt8 *in_pipe, UInt8 *out_pipe) {
+static IOUSBInterfaceInterface500 **claim_interface0(
+    IOUSBDeviceInterface500 **dev,
+    UInt8 *in_pipe,
+    UInt8 *out_pipe,
+    IOReturn *kr_out
+) {
+    if (kr_out) *kr_out = kIOReturnNotFound;
     UInt8 config = 0;
     (*dev)->GetConfiguration(dev, &config);
     if (config != 1) (*dev)->SetConfiguration(dev, 1);
@@ -165,7 +190,11 @@ static IOUSBInterfaceInterface500 **claim_interface0(IOUSBDeviceInterface500 **d
     find.bInterfaceProtocol = kIOUSBFindInterfaceDontCare;
     find.bAlternateSetting = kIOUSBFindInterfaceDontCare;
     io_iterator_t iter = 0;
-    if ((*dev)->CreateInterfaceIterator(dev, &find, &iter) != kIOReturnSuccess) return NULL;
+    IOReturn iter_kr = (*dev)->CreateInterfaceIterator(dev, &find, &iter);
+    if (iter_kr != kIOReturnSuccess) {
+        if (kr_out) *kr_out = iter_kr;
+        return NULL;
+    }
 
     IOUSBInterfaceInterface500 **found = NULL;
     io_service_t svc;
@@ -188,6 +217,7 @@ static IOUSBInterfaceInterface500 **claim_interface0(IOUSBDeviceInterface500 **d
         IOReturn kr = (*intf)->USBInterfaceOpen(intf);
         if (kr != kIOReturnSuccess) kr = (*intf)->USBInterfaceOpenSeize(intf);
         if (kr != kIOReturnSuccess) {
+            if (kr_out) *kr_out = kr;
             (*intf)->Release(intf);
             continue;
         }
@@ -203,12 +233,14 @@ static IOUSBInterfaceInterface500 **claim_interface0(IOUSBDeviceInterface500 **d
             else if (direction == kUSBOut) out_ref = pipe;
         }
         if (in_ref == 0 || out_ref == 0) {
+            if (kr_out) *kr_out = kIOReturnNotFound;
             (*intf)->USBInterfaceClose(intf);
             (*intf)->Release(intf);
             continue;
         }
         *in_pipe = in_ref;
         *out_pipe = out_ref;
+        if (kr_out) *kr_out = kIOReturnSuccess;
         found = intf;
         break;
     }
@@ -216,7 +248,7 @@ static IOUSBInterfaceInterface500 **claim_interface0(IOUSBDeviceInterface500 **d
     return found;
 }
 
-static IOUSBDeviceInterface500 **find_accessory_device(void) {
+static IOUSBDeviceInterface500 **find_accessory_device(int *seen, IOReturn *kr_out) {
     CFMutableDictionaryRef matching = IOServiceMatching(kIOUSBDeviceClassName);
     io_iterator_t iter = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) != kIOReturnSuccess) return NULL;
@@ -225,8 +257,11 @@ static IOUSBDeviceInterface500 **find_accessory_device(void) {
     while ((svc = IOIteratorNext(iter))) {
         int vid = 0, pid = 0;
         if (vid_pid(svc, &vid, &pid) && vid == GOOGLE_VID && is_accessory_pid(pid)) {
-            dev = open_device(svc, 1);
-            if (dev == NULL) dev = open_device(svc, 0);
+            if (seen != NULL) *seen = 1;
+            IOReturn kr = kIOReturnSuccess;
+            dev = open_device(svc, 1, &kr);
+            if (dev == NULL) dev = open_device(svc, 0, &kr);
+            if (dev == NULL && kr_out != NULL) *kr_out = kr;
         }
         IOObjectRelease(svc);
         if (dev != NULL) break;
@@ -235,19 +270,43 @@ static IOUSBDeviceInterface500 **find_accessory_device(void) {
     return dev;
 }
 
-void spefi_aoa_reset(void) {
-    IOUSBDeviceInterface500 **dev = find_accessory_device();
-    if (dev != NULL) {
-        (*dev)->USBDeviceReEnumerate(dev, 0);
-        close_device(dev);
-        usleep(1200000);
+int spefi_aoa_reset(int *kr_out) {
+    if (kr_out) *kr_out = kIOReturnSuccess;
+    IOReturn open_kr = kIOReturnSuccess;
+    int seen = 0;
+    IOUSBDeviceInterface500 **dev = find_accessory_device(&seen, &open_kr);
+    if (dev == NULL) {
+        if (seen) {
+            if (kr_out) *kr_out = (int)open_kr;
+            return -1;
+        }
+        return 0;
     }
+    IOReturn result = (*dev)->USBDeviceReEnumerate(dev, 0);
+    close_device(dev);
+    if (kr_out) *kr_out = (int)result;
+    if (result != kIOReturnSuccess) return -1;
+    usleep(1200000);
+    return 1;
 }
 
 int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
     *out = NULL;
-    IOUSBDeviceInterface500 **dev = find_accessory_device();
+    int seen = 0;
+    IOReturn open_kr = kIOReturnSuccess;
+    IOUSBDeviceInterface500 **dev = find_accessory_device(&seen, &open_kr);
     if (dev == NULL) {
+        if (seen) {
+            char msg[256];
+            snprintf(
+                msg,
+                sizeof(msg),
+                "Android USB accessory detected, waiting to open device (kr=0x%x).",
+                (unsigned int)open_kr
+            );
+            set_err(err, err_len, msg);
+            return 3;
+        }
         CFMutableDictionaryRef matching = IOServiceMatching(kIOUSBDeviceClassName);
         io_iterator_t iter = 0;
         if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) != kIOReturnSuccess) {
@@ -255,32 +314,55 @@ int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
             return 1;
         }
         int switched = 0;
+        int switch_failed = 0;
         io_service_t svc;
         while ((svc = IOIteratorNext(iter))) {
-            if (!switched && switch_one(svc)) switched = 1;
+            if (!switched) {
+                int rc = switch_one(svc);
+                if (rc == 1) switched = 1;
+                else if (rc == -1) switch_failed = 1;
+            }
             IOObjectRelease(svc);
         }
         IOObjectRelease(iter);
         if (!switched) {
-            set_err(err, err_len, "No Android phone answered the AOA handshake. Unlock it and accept the USB accessory prompt.");
+            if (switch_failed) {
+                set_err(err, err_len, "Android answered AOA protocol query, but switching to accessory mode failed.");
+                return 2;
+            }
+            set_err(err, err_len, "Waiting for an Android USB data connection. Unlock the phone and check the cable.");
             return 1;
         }
         for (int i = 0; i < 40 && dev == NULL; i++) {
             usleep(200000);
-            dev = find_accessory_device();
+            dev = find_accessory_device(&seen, &open_kr);
         }
         if (dev == NULL) {
-            set_err(err, err_len, "Phone switched to accessory mode but did not reappear as 18d1:2d00.");
-            return 1;
+            if (seen) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "Android accessory appeared but could not open (kr=0x%x).", (unsigned int)open_kr);
+                set_err(err, err_len, msg);
+                return 3;
+            }
+            set_err(err, err_len, "Waiting for the phone to reappear in USB accessory mode.");
+            return 2;
         }
     }
 
     UInt8 in_pipe = 0, out_pipe = 0;
-    IOUSBInterfaceInterface500 **intf = claim_interface0(dev, &in_pipe, &out_pipe);
+    IOReturn claim_kr = kIOReturnSuccess;
+    IOUSBInterfaceInterface500 **intf = claim_interface0(dev, &in_pipe, &out_pipe, &claim_kr);
     if (intf == NULL) {
         close_device(dev);
-        set_err(err, err_len, "Accessory interface 0 has no bulk in/out pair.");
-        return 1;
+        char msg[256];
+        snprintf(
+            msg,
+            sizeof(msg),
+            "Accessory interface 0 could not be claimed (kr=0x%x).",
+            (unsigned int)claim_kr
+        );
+        set_err(err, err_len, msg);
+        return 3;
     }
     SpefiAoa *aoa = calloc(1, sizeof(*aoa));
     if (aoa == NULL) {
@@ -288,7 +370,7 @@ int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
         (*intf)->Release(intf);
         close_device(dev);
         set_err(err, err_len, "out of memory");
-        return 1;
+        return 3;
     }
     aoa->dev = dev;
     aoa->intf = intf;

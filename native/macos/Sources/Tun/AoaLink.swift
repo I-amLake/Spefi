@@ -1,5 +1,50 @@
 import Foundation
 
+private struct USBWriteError: Error, CustomStringConvertible {
+    let bytes: Int32
+    let kr: UInt32
+    var description: String { "USB write failed bytes=\(bytes) kr=0x\(String(kr, radix: 16))" }
+}
+
+enum AoaConnectCategory {
+    case absent
+    case switchFailed
+    case accessoryUnavailable
+}
+
+struct AoaConnectError: Error, CustomStringConvertible {
+    let description: String
+    let category: AoaConnectCategory
+}
+
+enum AoaHelloError: Error, CustomStringConvertible {
+    case writeTimeout(kr: UInt32)
+    case writeFailed(String)
+    case noAck
+
+    var description: String {
+        switch self {
+        case .writeTimeout(let kr):
+            return "HELLO write timed out (kr=0x\(String(kr, radix: 16)))"
+        case .writeFailed(let detail):
+            return "HELLO write failed: \(detail)"
+        case .noAck:
+            return "HELLO sent, phone did not reply with ACK"
+        }
+    }
+
+    var userDetail: String {
+        switch self {
+        case .writeTimeout:
+            return "USB handshake write timed out. Retrying…"
+        case .writeFailed:
+            return "USB accessory write failed during handshake. Retrying…"
+        case .noAck:
+            return "No reply to the USB handshake. Retrying…"
+        }
+    }
+}
+
 /// Framed NAT stream over AOA bulk endpoints.
 /// Every USB read is 32 KB. Frame headers are parsed from `inbox` with an O(1) cursor.
 /// Outbound traffic uses a dedicated priority writer thread with zero-delay 16 KB
@@ -42,7 +87,13 @@ final class AoaLink: RelayLink {
         }
         guard rc == 0, let raw else {
             let text = String(cString: err)
-            throw LinkError.message(text.isEmpty ? "AOA connect failed" : text)
+            let category: AoaConnectCategory
+            switch rc {
+            case 2: category = .switchFailed
+            case 3: category = .accessoryUnavailable
+            default: category = .absent
+            }
+            throw AoaConnectError(description: text.isEmpty ? "AOA connect failed" : text, category: category)
         }
         return AoaLink(dev: raw)
     }
@@ -66,8 +117,16 @@ final class AoaLink: RelayLink {
                 let remaining = (deadline - now) * 1000
                 if remaining < 1 { break }
                 // A HELLO on a stale accessory pipe must not wait for the data-write timeout.
-                try writeFrame(type: SpefiProto.hello, id: 0, payload: payload,
-                               timeoutMs: Int32(min(1000, remaining)))
+                do {
+                    try writeFrame(type: SpefiProto.hello, id: 0, payload: payload,
+                                   timeoutMs: Int32(min(1000, remaining)))
+                } catch {
+                    let kr = (error as? USBWriteError)?.kr ?? 0
+                    if kr == 0xe0004051 || kr == 0xe00002d6 {
+                        throw AoaHelloError.writeTimeout(kr: kr)
+                    }
+                    throw AoaHelloError.writeFailed("\(error)")
+                }
                 nextHello = now + resendEvery
             }
             let remainMs = (min(deadline, nextHello) - clock.systemUptime) * 1000
@@ -88,7 +147,7 @@ final class AoaLink: RelayLink {
                 nextHello = clock.systemUptime
             }
         }
-        throw LinkError.message("phone did not ack hello")
+        throw AoaHelloError.noAck
     }
 
     private var isDead: Bool {
@@ -354,7 +413,7 @@ final class AoaLink: RelayLink {
         let kr = spefi_aoa_last_kr(dev)
         if n != Int32(count) {
             markDead()
-            throw LinkError.message("USB write failed bytes=\(n) kr=0x\(String(UInt32(bitPattern: kr), radix: 16))")
+            throw USBWriteError(bytes: n, kr: UInt32(bitPattern: kr))
         }
         return (bytes: n, kr: kr)
     }

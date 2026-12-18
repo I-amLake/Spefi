@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.83",
+    title: "USB Reconnection & Clearer Status",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "The Mac spaces out USB resets so Android has time to respond",
+      "Android keeps the relay ready after an unexpected USB interruption",
+      "The menu bar shows when to keep Wi-Fi on while Spefi reconnects",
+    ],
+    detailed:
+      "Update both apps for the full reconnect changes. The Mac now distinguishes a missing phone from a failed USB handshake. Android ignores late messages from an old connection. Disconnect Tether still stops the relay when the phone receives the command.",
+  },
+  {
     version: "3.82",
     title: "Gaming Fixes & Tether Stability",
     platforms: ["macOS", "Android", "Website"],

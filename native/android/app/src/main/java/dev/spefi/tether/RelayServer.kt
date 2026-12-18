@@ -30,6 +30,14 @@ class RelayServer(
     private var server: ServerSocket? = null
     private var acceptThread: Thread? = null
 
+    private val accessoryAlive = AtomicBoolean(true)
+    @Volatile private var accessoryWriter: FrameWriter? = null
+
+    fun cancelAccessory() {
+        accessoryAlive.set(false)
+        accessoryWriter?.close()
+    }
+
     private val cellRxBytes = AtomicLong(0)
     private val usbTxBytes = AtomicLong(0)
 
@@ -93,7 +101,7 @@ class RelayServer(
 
     fun serveConnection(nextFrame: () -> Protocol.Frame, output: OutputStream) {
         try {
-            serve(nextFrame, output) { true }
+            serve(nextFrame, output, accessoryAlive) { accessoryAlive.get() }
         } finally {
             onMac(false)
             onFlows(0)
@@ -135,9 +143,9 @@ class RelayServer(
     private fun serve(
         nextFrame: () -> Protocol.Frame,
         output: OutputStream,
+        alive: AtomicBoolean = AtomicBoolean(true),
         active: () -> Boolean,
     ) {
-        val alive = AtomicBoolean(true)
         fun failLink() {
             if (alive.compareAndSet(true, false)) {
                 onBroken()
@@ -145,6 +153,7 @@ class RelayServer(
         }
 
         val writer = FrameWriter(output, onWriteError = ::failLink)
+        if (alive === accessoryAlive) accessoryWriter = writer
         val tcp = ConcurrentHashMap<Int, TcpLeg>()
         val udp = ConcurrentHashMap<Int, UdpLeg>()
         var remoteDisconnect = false
@@ -156,6 +165,7 @@ class RelayServer(
         try {
             while (alive.get() && active()) {
                 val frame = nextFrame()
+                if (!alive.get() || !active()) break
                 when (frame.type) {
                     Protocol.HELLO -> try {
                         tcp.values.forEach { it.close() }
@@ -188,11 +198,12 @@ class RelayServer(
                     Protocol.DISCONNECT -> {
                         Log.i(TAG, "Received remote DISCONNECT from macOS")
                         remoteDisconnect = true
+                        // A failed ACK write must not turn an explicit stop into a cable loss.
+                        alive.set(false)
                         try {
                             writer.sendDisconnectAck()
                         } catch (_: Exception) {
                         }
-                        alive.set(false)
                         tcp.values.forEach { it.close() }
                         udp.values.forEach { it.close() }
                         tcp.clear()
@@ -231,12 +242,17 @@ class RelayServer(
                 }
             }
         } catch (_: EOFException) {
-            if (!remoteDisconnect) onRemoteDisconnect()
+            // Keep the accessory service awake across cable loss or USB reset.
+            // The ADB fallback path retains its existing EOF/remote-disconnect behavior.
+            if (!remoteDisconnect) {
+                if (alive === accessoryAlive) onLinkClosed() else onRemoteDisconnect()
+            }
         } catch (_: Exception) {
             if (!remoteDisconnect) onLinkClosed()
         } finally {
             alive.set(false)
             writer.close()
+            if (accessoryWriter === writer) accessoryWriter = null
             tcp.values.forEach { it.close() }
             udp.values.forEach { it.close() }
             tcp.clear()

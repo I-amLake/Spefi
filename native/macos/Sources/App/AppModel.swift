@@ -392,6 +392,7 @@ final class AppModel: ObservableObject {
         up = false
         phoneLinked = false
         flows = 0
+        ifaceName = "—"
         carrierName = "—"
         recvPct = 0
         recvMbps = 0.0
@@ -540,8 +541,10 @@ final class AppModel: ObservableObject {
         self.phoneLinked = (json["phoneLinked"] as? Bool) ?? (state == "up")
         self.recvPct = json["recvPct"] as? Int ?? 0
         self.recvMbps = json["recvMbps"] as? Double ?? 0.0
-        if let name = json["ifname"] as? String, !name.isEmpty {
+        if let name = json["ifname"] as? String, !name.isEmpty, state == "up" {
             ifaceName = name
+        } else {
+            ifaceName = "—"
         }
         let carrier = json["carrier"] as? String ?? ""
         carrierName = state == "up" && !carrier.isEmpty ? carrier : "—"
@@ -582,6 +585,8 @@ final class AppModel: ObservableObject {
                     self.up = false
                     self.phoneLinked = false
                     self.busy = false
+                    self.ifaceName = "—"
+                    self.carrierName = "—"
                     self.recvPct = 0
                     self.recvMbps = 0.0
                     if status != 0 && !text.isEmpty {

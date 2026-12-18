@@ -276,7 +276,7 @@ intSource.setEventHandler { gracefulStop(reason: "SIGINT") }
 intSource.resume()
 Thread(block: controlLoop).start()
 
-var reconnectFailures = 0
+var recovery = AoaRecovery()
 var crispHello = !useAdb
 var retryManualReset = resetOnStart && !useAdb
 logTun("spefi-tun started (useAdb=\(useAdb), resetOnStart=\(resetOnStart))")
@@ -314,19 +314,27 @@ while stopFlag == 0 {
         if resetOnStart {
             resetOnStart = false
             crispHello = false
-            detail = "resetting USB accessory pipe"
+            recovery.requestReset()
             logTun("manual USB reset requested")
-            writeStatus()
-            spefi_aoa_reset()
         }
         while stopFlag == 0 && link == nil {
-            if reconnectFailures >= 2 {
-                reconnectFailures = 0
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            if recovery.canReset(now: nowUptime) {
                 crispHello = false
-                detail = "auto-resetting USB accessory pipe"
-                logTun("auto-resetting USB accessory pipe after handshake failures")
+                detail = "resetting USB accessory pipe"
                 writeStatus()
-                spefi_aoa_reset()
+                if stopFlag != 0 { break }
+                var resetKr: Int32 = 0
+                let result = spefi_aoa_reset(&resetKr)
+                recovery.recordReset(now: ProcessInfo.processInfo.systemUptime, attempted: result != 0)
+                if result == 1 {
+                    logTun("USB reset succeeded (re-enumerated 18d1:2d00)")
+                } else if result == 0 {
+                    logTun("USB reset skipped: no 18d1:2d00 accessory present")
+                } else {
+                    logTun("USB reset failed (kr=0x\(String(UInt32(bitPattern: resetKr), radix: 16)))")
+                }
+                if stopFlag != 0 { break }
             }
             do {
                 let connected = try AoaLink.connect()
@@ -349,27 +357,37 @@ while stopFlag == 0 {
                     linkLock.lock()
                     if activeLink === connected { activeLink = nil }
                     linkLock.unlock()
-                    if quick || afterManualReset {
-                        crispHello = false
-                        detail = "waking the phone relay"
-                        logTun("USB handshake failed\(afterManualReset ? " after manual reset" : ""): \(error); resetting USB to wake Android")
-                        writeStatus()
-                        if stopFlag == 0 { spefi_aoa_reset() }
-                        continue
+                    if stopFlag != 0 { break }
+                    crispHello = false
+                    let delay = recovery.failedHandshake(quick: quick || afterManualReset)
+                    if let helloErr = error as? AoaHelloError {
+                        detail = helloErr.userDetail
+                    } else {
+                        detail = "USB handshake failed. Retrying…"
                     }
-                    reconnectFailures += 1
-                    detail = "\(error)"
-                    logTun("hello failed (\(reconnectFailures)): \(error)")
+                    logTun("hello failed\(afterManualReset ? " after manual reset" : ""): \(error)")
                     writeStatus()
-                    Thread.sleep(forTimeInterval: 0.6)
+                    Thread.sleep(forTimeInterval: delay)
                 }
             } catch {
-                reconnectFailures += 1
-                detail = "\(error)"
-                logTun("connect failed (\(reconnectFailures)): \(error)")
-                writeStatus()
                 if stopFlag != 0 { break }
-                Thread.sleep(forTimeInterval: 0.8)
+                let delay: TimeInterval
+                if let usbError = error as? AoaConnectError {
+                    switch usbError.category {
+                    case .accessoryUnavailable:
+                        delay = recovery.failedHandshake()
+                    case .switchFailed:
+                        delay = recovery.failedScan()
+                    case .absent:
+                        delay = recovery.failedScan()
+                    }
+                } else {
+                    delay = recovery.failedScan()
+                }
+                detail = "\(error)"
+                logTun("connect failed: \(error)")
+                writeStatus()
+                Thread.sleep(forTimeInterval: delay)
             }
         }
     }
@@ -405,7 +423,7 @@ while stopFlag == 0 {
     phoneLinked = true
     recvPct = 100
     recvMbps = 0.0
-    reconnectFailures = 0
+    recovery.connected()
     logTun("session up on \(utun.name)")
     state = "up"
     detail = useAdb
@@ -517,7 +535,7 @@ while stopFlag == 0 {
     recvPct = 0
     recvMbps = 0.0
     if engine.linkDead { logTun("drop: linkDead (flows=\(engine.flowCount), err=\(engine.lastError))") }
-    reconnectFailures = 2
+    recovery.requestReset()
     state = "reconnecting"
     detail = "relay dropped, routes removed until it returns"
     writeStatus()

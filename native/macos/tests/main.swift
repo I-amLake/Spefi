@@ -11,8 +11,10 @@ func spefi_aoa_connect(_ dev: inout OpaquePointer?, _ err: UnsafeMutablePointer<
 }
 func spefi_aoa_close(_ dev: OpaquePointer) {}
 func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: Int32, _ ms: Int32) -> Int32 { 0 }
-func spefi_aoa_last_kr(_ dev: OpaquePointer) -> Int32 { 0 }
+var injectedKr: Int32 = 0
+func spefi_aoa_last_kr(_ dev: OpaquePointer) -> Int32 { injectedKr }
 func spefi_aoa_write(_ dev: OpaquePointer, _ buf: UnsafeRawPointer, _ n: Int32, _ ms: Int32) -> Int32 {
+    if injectedKr != 0 { return -1 }
     var bytes = Array(UnsafeRawBufferPointer(start: buf, count: Int(n)))
     if let frame = try? takeFrame(from: &bytes), frame.type == SpefiProto.ping {
         started.signal()
@@ -89,3 +91,52 @@ for extended in [false, true] {
     precondition(telemetry.phoneUdpRt == (extended ? 9 : 0))
 }
 print("Passed TCP ordering, UDP demotion and DNS priority, split framing, IPv6 DNS, and legacy/extended PONG.")
+
+// 1. Missing USB devices back off (0.8 -> 1.6 -> 2.4 -> 3.0s) without ever requesting a reset.
+var recovery = AoaRecovery()
+let expectedDelays: [TimeInterval] = [0.8, 1.6, 2.4, 3.0, 3.0]
+for (idx, expected) in expectedDelays.enumerated() {
+    precondition(!recovery.canReset(now: Double(idx)))
+    let delay = recovery.failedScan()
+    precondition(abs(delay - expected) < 0.001, "Expected scan backoff \(expected), got \(delay)")
+}
+precondition(!recovery.canReset(now: 60))
+
+// 2. Quick first-failure requests an immediate reset; no-op reset (no accessory present) does NOT burn cooldown.
+let quickDelay = recovery.failedHandshake(quick: true)
+precondition(abs(quickDelay - 0.6) < 0.001)
+precondition(recovery.canReset(now: 60))
+recovery.recordReset(now: 60, attempted: false)
+precondition(!recovery.canReset(now: 60))
+_ = recovery.failedHandshake(quick: true)
+precondition(recovery.canReset(now: 61), "No-op reset should not trigger 8s cooldown")
+
+// 3. Real reset starts the 8s cooldown; subsequent handshake failures wait until cooldown elapses.
+recovery.recordReset(now: 61, attempted: true)
+precondition(!recovery.canReset(now: 61))
+_ = recovery.failedHandshake()
+precondition(!recovery.canReset(now: 62))
+_ = recovery.failedHandshake()
+precondition(!recovery.canReset(now: 68.5))
+precondition(recovery.canReset(now: 69.0))
+recovery.recordReset(now: 69.0, attempted: true)
+
+// 4. Connected clears failure counters; post-drop requestReset() triggers once cooldown allows.
+recovery.connected()
+precondition(!recovery.canReset(now: 90))
+recovery.requestReset()
+precondition(recovery.canReset(now: 90))
+print("Passed USB scan backoff, no-op reset handling, and reset cooldown.")
+
+// Reproduce the reported USB transaction timeout without a physical phone.
+injectedKr = Int32(bitPattern: 0xe0004051)
+let timedOut = try AoaLink.connect()
+do {
+    try timedOut.hello(ackTimeout: 1)
+    preconditionFailure("A failed HELLO write cannot establish a session")
+} catch AoaHelloError.writeTimeout(let kr) {
+    precondition(kr == 0xe0004051)
+}
+timedOut.close()
+injectedKr = 0
+print("Passed simulated USB HELLO write timeout.")

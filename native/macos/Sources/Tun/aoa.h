@@ -12,12 +12,23 @@
 
 typedef struct SpefiAoa SpefiAoa;
 
-/* 0 on success. On failure *out is NULL and err is a short message. */
+/*
+ * Return codes for spefi_aoa_connect:
+ *   0: connected (*out is non-NULL)
+ *   1: no Android USB data device answered AOA 51->53
+ *   2: AOA switch started or failed before accessory appeared
+ *   3: accessory (18d1:2d00..2d05) enumerated, but device/interface claim failed
+ */
 int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len);
 void spefi_aoa_close(SpefiAoa *dev);
-void spefi_aoa_reset(void);
+/*
+ * Return codes for spefi_aoa_reset:
+ *   1: accessory found and USBDeviceReEnumerate succeeded
+ *   0: no accessory found in USB tree
+ *  -1: accessory found, USBDeviceReEnumerate failed (*kr_out set to IOReturn)
+ */
+int spefi_aoa_reset(int *kr_out);
 /* >0 bytes, 0 on timeout, <0 on unplug or I/O error. */
 int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms);
 int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms);
-/* Last WritePipeTO status. 0 is kIOReturnSuccess. */
 int spefi_aoa_last_kr(SpefiAoa *dev);
