@@ -26,6 +26,11 @@ import android.provider.Settings
 import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
+import android.view.MotionEvent
+import android.view.animation.OvershootInterpolator
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.CheckBox
@@ -41,6 +46,50 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+    private class Views(activity: MainActivity) {
+        val bay_ring = activity.findViewById<View>(R.id.bay_ring)
+        val root = activity.findViewById<ViewGroup>(R.id.root)
+        val debug_toggle = activity.findViewById<TextView>(R.id.debug_toggle)
+        val debug_panel = activity.findViewById<View>(R.id.debug_panel)
+        val toggle = activity.findViewById<MaterialButton>(R.id.toggle)
+        val update_button = activity.findViewById<MaterialButton>(R.id.update_button)
+        val bg_switch = activity.findViewById<MaterialSwitch>(R.id.bg_switch)
+        val bg_card = activity.findViewById<View>(R.id.bg_card)
+        val intro_overlay = activity.findViewById<View>(R.id.intro_overlay)
+        val intro_content = activity.findViewById<View>(R.id.intro_content)
+        val adb_fallback = activity.findViewById<CheckBox>(R.id.adb_fallback)
+        val bg_subtitle = activity.findViewById<TextView>(R.id.bg_subtitle)
+        val bg_dot = activity.findViewById<View>(R.id.bg_dot)
+        val adb_hint = activity.findViewById<TextView>(R.id.adb_hint)
+        val status = activity.findViewById<TextView>(R.id.status)
+        val detail = activity.findViewById<TextView>(R.id.detail)
+        val pipe_value = activity.findViewById<TextView>(R.id.pipe_value)
+        val cell_value = activity.findViewById<TextView>(R.id.cell_value)
+        val transfer_value = activity.findViewById<TextView>(R.id.transfer_value)
+        val wake_badge = activity.findViewById<TextView>(R.id.wake_badge)
+        val meter_mbps = activity.findViewById<TextView>(R.id.meter_mbps)
+        val meter_pct = activity.findViewById<TextView>(R.id.meter_pct)
+        val meter_view = activity.findViewById<DeliveryMeterView>(R.id.meter_view)
+        val bay_kicker = activity.findViewById<TextView>(R.id.bay_kicker)
+        val bay_caption = activity.findViewById<TextView>(R.id.bay_caption)
+        val engineer_detail = activity.findViewById<TextView>(R.id.engineer_detail)
+        val bay_rail = activity.findViewById<View>(R.id.bay_rail)
+        val status_led = activity.findViewById<View>(R.id.status_led)
+        val bay_led = activity.findViewById<View>(R.id.bay_led)
+    }
+
+    private lateinit var views: Views
+    private enum class Action { STARTING, STOPPING, AWAITING_USB_PERMISSION }
+    private var pending: Action? = null
+    private var previousSnapshot: TetherService.Snapshot? = null
+    private var previousAdb = false
+    private var previousMotion = true
+    private val refresh = Runnable { render() }
+    private val timeout = Runnable { clearAction(); render() }
+    private var speedAnimation: ValueAnimator? = null
+    private var speedTarget: Double? = null
+    private var speedShown = 0f
+
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -51,11 +100,13 @@ class MainActivity : AppCompatActivity() {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            previousSnapshot = null
             boundBinder = binder as? TetherService.LocalBinder
             render()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            clearAction()
             boundBinder = null
             render()
         }
@@ -78,24 +129,33 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != ACTION_USB_PERMISSION) return
             val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            val accessory = TetherService.accessoryExtra(intent) ?: return
-            if (granted) startTether(accessory)
+            val accessory = TetherService.accessoryExtra(intent)
+            if (pending != Action.AWAITING_USB_PERMISSION) return
+            if (granted && accessory != null) {
+                dispatch(Action.STARTING) { startTether(accessory) }
+            } else {
+                clearAction()
+                render()
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        views = Views(this)
+        for (button in pressTargets()) attachSpringPress(button)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(views.root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        val debugToggle = findViewById<TextView>(R.id.debug_toggle)
-        val debugPanel = findViewById<View>(R.id.debug_panel)
+        val debugToggle = views.debug_toggle
+        val debugPanel = views.debug_panel
         debugToggle.setOnClickListener {
             val opening = debugPanel.visibility != View.VISIBLE
+            transitionLayout()
             debugPanel.visibility = if (opening) View.VISIBLE else View.GONE
             debugToggle.text = getString(if (opening) R.string.debug_hide else R.string.debug)
         }
@@ -104,10 +164,10 @@ class MainActivity : AppCompatActivity() {
         ) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        findViewById<MaterialButton>(R.id.toggle).setOnClickListener { toggle() }
-        findViewById<MaterialButton>(R.id.update_button).setOnClickListener { installUpdate() }
+        views.toggle.setOnClickListener { toggle() }
+        views.update_button.setOnClickListener { installUpdate() }
 
-        val bgSwitch = findViewById<MaterialSwitch>(R.id.bg_switch)
+        val bgSwitch = views.bg_switch
         bgSwitch.thumbTintList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
             intArrayOf(Color.parseColor("#F3F0E8"), Color.parseColor("#8B93A3")),
@@ -125,7 +185,7 @@ class MainActivity : AppCompatActivity() {
             updatingBgSwitch = false
             openBackgroundSettings(wantAllowed)
         }
-        findViewById<View>(R.id.bg_card).setOnClickListener {
+        views.bg_card.setOnClickListener {
             openBackgroundSettings(!isBackgroundAllowed())
         }
         syncBackgroundSwitch()
@@ -133,16 +193,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runIntroOverlay(animate: Boolean) {
-        val overlay = findViewById<View>(R.id.intro_overlay) ?: return
-        val content = findViewById<View>(R.id.intro_content)
+        val overlay = views.intro_overlay
+        val content = views.intro_content
         if (!animate || !ValueAnimator.areAnimatorsEnabled()) {
             overlay.visibility = View.GONE
             return
         }
-        content?.alpha = 0f
-        content?.scaleX = 0.94f
-        content?.scaleY = 0.94f
-        content?.animate()
+        content.alpha = 0f
+        content.scaleX = 0.94f
+        content.scaleY = 0.94f
+        content.animate()
             ?.alpha(1f)
             ?.scaleX(1f)
             ?.scaleY(1f)
@@ -150,7 +210,12 @@ class MainActivity : AppCompatActivity() {
             ?.setInterpolator(DecelerateInterpolator())
             ?.start()
         overlay.postDelayed({
+            if (!ValueAnimator.areAnimatorsEnabled() || overlay.visibility != View.VISIBLE) {
+                overlay.visibility = View.GONE
+                return@postDelayed
+            }
             overlay.animate()
+                .scaleX(1.03f).scaleY(1.03f)
                 .alpha(0f)
                 .setDuration(280)
                 .setInterpolator(DecelerateInterpolator())
@@ -166,11 +231,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) syncBackgroundSwitch()
+        if (hasFocus) {
+            syncBackgroundSwitch()
+            if (checkingUpdates) renderUpdate()
+        }
     }
 
     override fun onStart() {
         super.onStart()
+        clearAction()
         val filter = IntentFilter(ACTION_USB_PERMISSION)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(permissionReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -187,13 +256,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        clearAction()
+        boundBinder = null
+        views.meter_view.settle()
+        speedAnimation?.cancel()
+        speedTarget = null
+        speedShown = 0f
+        views.intro_overlay.animate().cancel()
+        views.intro_content.animate().cancel()
+        views.intro_overlay.visibility = View.GONE
+        for (button in pressTargets()) {
+            button.animate().cancel()
+            button.scaleX = 1f
+            button.scaleY = 1f
+        }
+        TransitionManager.endTransitions(views.root)
+        views.update_button.alpha = 1f
         handler.removeCallbacks(tick)
         checkingUpdates = false
         handler.removeCallbacks(updateCheck)
         updateGlow?.cancel()
         updateGlow = null
-        breath?.cancel()
-        breath = null
+        setBreathing(false)
         tinters.values.forEach { it.cancel() }
         tinters.clear()
         appliedFace = Face.NONE
@@ -241,11 +325,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderUpdate() {
-        val button = findViewById<MaterialButton>(R.id.update_button)
-        if (pendingUpdate == null) {
+        val button = views.update_button
+        if ((pendingUpdate != null) != (button.visibility == View.VISIBLE)) transitionLayout()
+        if (pendingUpdate == null || !ValueAnimator.areAnimatorsEnabled()) {
             updateGlow?.cancel()
             updateGlow = null
-            button.visibility = View.GONE
+            button.alpha = 1f
+            button.visibility = if (pendingUpdate == null) View.GONE else View.VISIBLE
             return
         }
         button.visibility = View.VISIBLE
@@ -268,13 +354,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun transitionLayout() {
+        if (views.root.isLaidOut && ValueAnimator.areAnimatorsEnabled()) {
+            TransitionManager.beginDelayedTransition(views.root, AutoTransition().setDuration(200))
+        }
+    }
+
+    private fun pressTargets() = listOf(views.toggle, views.update_button, views.bg_card, views.debug_toggle)
+
+    // Observe only. The native view keeps click, keyboard and accessibility handling.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun attachSpringPress(view: View, pressedScale: Float = 0.96f) {
+        view.setOnTouchListener { target, event ->
+            if (target.isEnabled && ValueAnimator.areAnimatorsEnabled()) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> target.animate().scaleX(pressedScale).scaleY(pressedScale)
+                        .setInterpolator(DecelerateInterpolator()).setDuration(85).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> target.animate().scaleX(1f).scaleY(1f)
+                        .setInterpolator(OvershootInterpolator(1.6f)).setDuration(180).start()
+                }
+            } else {
+                target.animate().cancel()
+                target.scaleX = 1f
+                target.scaleY = 1f
+            }
+            false
+        }
+    }
+
+    private fun clearAction() {
+        handler.removeCallbacks(refresh)
+        handler.removeCallbacks(timeout)
+        pending = null
+        previousSnapshot = null
+    }
+
+    private fun dispatch(action: Action, command: () -> Unit) {
+        clearAction()
+        pending = action
+        render()
+        try {
+            command()
+            if (action == Action.AWAITING_USB_PERMISSION) {
+                // Recover if a vendor USB dialog is dismissed without a permission broadcast.
+                handler.postDelayed(timeout, 60_000)
+            } else {
+                handler.postDelayed(refresh, 60)
+                handler.postDelayed(refresh, 180)
+                handler.postDelayed(timeout, 4000)
+            }
+        } catch (e: RuntimeException) {
+            clearAction()
+            render()
+            Toast.makeText(this, e.message ?: "Tether action failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun toggle() {
-        findViewById<View>(R.id.toggle).performHapticFeedback(
+        if (pending != null || boundBinder == null) return
+        views.toggle.performHapticFeedback(
             if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CONTEXT_CLICK,
         )
         val running = boundBinder?.isRunning() == true
         if (running) {
-            startService(Intent(this, TetherService::class.java).setAction(TetherService.ACTION_STOP))
+            dispatch(Action.STOPPING) {
+                startService(Intent(this, TetherService::class.java).setAction(TetherService.ACTION_STOP))
+            }
             return
         }
         val usb = getSystemService(UsbManager::class.java)
@@ -287,18 +432,18 @@ class MainActivity : AppCompatActivity() {
                 Intent(ACTION_USB_PERMISSION).setPackage(packageName),
                 flags,
             )
-            usb.requestPermission(accessory, pending)
+            dispatch(Action.AWAITING_USB_PERMISSION) { usb.requestPermission(accessory, pending) }
             return
         }
-        startTether(accessory)
+        dispatch(Action.STARTING) { startTether(accessory) }
     }
 
     private fun startTether(accessory: UsbAccessory?) {
-        val adb = findViewById<CheckBox>(R.id.adb_fallback).isChecked
+        val adb = views.adb_fallback.isChecked
         val intent = Intent(this, TetherService::class.java)
             .putExtra(TetherService.EXTRA_ADB, adb)
         if (accessory != null) intent.putExtra(UsbManager.EXTRA_ACCESSORY, accessory)
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        checkNotNull(startForegroundService(intent)) { "Could not start tether" }
     }
 
     private fun PendingIntentFlags(): Int {
@@ -330,9 +475,9 @@ class MainActivity : AppCompatActivity() {
     private fun syncBackgroundSwitch() {
         val (ignoringDoze, restricted) = backgroundState()
         val allowed = ignoringDoze && !restricted
-        val bgSwitch = findViewById<MaterialSwitch>(R.id.bg_switch)
-        val bgSub = findViewById<TextView>(R.id.bg_subtitle)
-        val bgDot = findViewById<View>(R.id.bg_dot)
+        val bgSwitch = views.bg_switch
+        val bgSub = views.bg_subtitle
+        val bgDot = views.bg_dot
         if (bgSwitch.isChecked != allowed) {
             updatingBgSwitch = true
             bgSwitch.isChecked = allowed
@@ -379,25 +524,56 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showSpeed(value: Double?) {
+        if (speedTarget == value && value != null && ValueAnimator.areAnimatorsEnabled()) return
+        speedAnimation?.cancel()
+        speedTarget = value
+        if (value == null) {
+            speedShown = 0f
+            views.meter_mbps.text = "—"
+            return
+        }
+        fun display(speed: Float) {
+            speedShown = speed
+            views.meter_mbps.text = String.format(Locale.US, "%.1f", speed)
+        }
+        if (!ValueAnimator.areAnimatorsEnabled()) return display(value.toFloat())
+        speedAnimation = ValueAnimator.ofFloat(speedShown, value.toFloat()).apply {
+            duration = 220
+            addUpdateListener { display(it.animatedValue as Float) }
+            start()
+        }
+    }
+
     private fun render() {
-        syncBackgroundSwitch()
         val snap = boundBinder?.snapshot() ?: TetherService.Snapshot()
-        val adb = findViewById<CheckBox>(R.id.adb_fallback)
-        val adbHint = findViewById<TextView>(R.id.adb_hint)
+        val adb = views.adb_fallback
+        val motion = ValueAnimator.areAnimatorsEnabled()
+        if (previousSnapshot == snap && previousAdb == adb.isChecked &&
+            previousMotion == motion && pending == null) return
+        if (previousMotion && !motion) {
+            tinters.values.forEach { it.cancel() }
+            tinters.clear()
+            appliedFace = Face.NONE
+            renderUpdate()
+        }
+        previousSnapshot = snap
+        previousAdb = adb.isChecked
+        previousMotion = motion
+        val adbHint = views.adb_hint
         val face = faceOf(snap, adb.isChecked)
-        val status = findViewById<TextView>(R.id.status)
-        val detail = findViewById<TextView>(R.id.detail)
-        val toggle = findViewById<MaterialButton>(R.id.toggle)
-        val pipe = findViewById<TextView>(R.id.pipe_value)
-        val cell = findViewById<TextView>(R.id.cell_value)
-        val transfer = findViewById<TextView>(R.id.transfer_value)
-        val wake = findViewById<TextView>(R.id.wake_badge)
-        val mbps = findViewById<TextView>(R.id.meter_mbps)
-        val pct = findViewById<TextView>(R.id.meter_pct)
-        val meter = findViewById<DeliveryMeterView>(R.id.meter_view)
-        val kicker = findViewById<TextView>(R.id.bay_kicker)
-        val caption = findViewById<TextView>(R.id.bay_caption)
-        val engineer = findViewById<TextView>(R.id.engineer_detail)
+        val status = views.status
+        val detail = views.detail
+        val toggle = views.toggle
+        val pipe = views.pipe_value
+        val cell = views.cell_value
+        val transfer = views.transfer_value
+        val wake = views.wake_badge
+        val pct = views.meter_pct
+        val meter = views.meter_view
+        val kicker = views.bay_kicker
+        val caption = views.bay_caption
+        val engineer = views.engineer_detail
 
         val label = faceLabel(face)
         status.text = label
@@ -433,19 +609,27 @@ class MainActivity : AppCompatActivity() {
             snap.sentPct >= 60 -> WARN
             else -> DROP
         }
-        mbps.text = if (snap.macConnected) String.format(Locale.US, "%.1f", snap.sentMbps) else "—"
+        showSpeed(if (snap.macConnected) snap.sentMbps else null)
         pct.text = if (snap.macConnected) "${snap.sentPct}%" else "—"
         pct.setTextColor(if (snap.macConnected) meterColor else SLATE)
         meter.setReading(if (snap.macConnected) snap.sentPct else 0, meterColor)
 
-        toggle.text = if (snap.running) getString(R.string.stop) else getString(R.string.start)
+        if (boundBinder == null || ((pending == Action.STARTING || pending == Action.AWAITING_USB_PERMISSION) && snap.running) ||
+            (pending == Action.STOPPING && !snap.running)) clearAction()
+        toggle.isEnabled = pending == null && boundBinder != null
+        toggle.setText(when (pending) {
+            Action.STARTING -> R.string.starting
+            Action.STOPPING -> R.string.stopping
+            Action.AWAITING_USB_PERMISSION -> R.string.waiting_permission
+            null -> if (snap.running) R.string.stop else R.string.start
+        })
         if (face != appliedFace) {
             appliedFace = face
             val accent = faceAccent(face)
             val standby = face == Face.STANDBY
-            tint(findViewById(R.id.bay_rail), accent)
-            tint(findViewById(R.id.status_led), accent)
-            tint(findViewById(R.id.bay_led), accent)
+            tint(views.bay_rail, accent)
+            tint(views.status_led, accent)
+            tint(views.bay_led, accent)
             tint(toggle, if (standby) IVORY else BUTTON_LIVE)
             toggle.setTextColor(if (standby) INK else IVORY)
             toggle.strokeWidth = dp(1)
@@ -453,9 +637,10 @@ class MainActivity : AppCompatActivity() {
             status.setTextColor(if (standby) SLATE else accent)
             kicker.setTextColor(IVORY)
         }
+        views.bay_ring.backgroundTintList = ColorStateList.valueOf(if (snap.macConnected) EMERALD else COPPER)
         setBreathing(snap.running)
 
-        adb.isEnabled = !snap.running
+        adb.isEnabled = !snap.running && pending == null
         adb.alpha = if (snap.running) 0.4f else 1.0f
         adbHint.visibility = if (snap.running) View.VISIBLE else View.GONE
     }
@@ -509,24 +694,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setBreathing(on: Boolean) {
-        val leds = listOf(findViewById<View>(R.id.status_led), findViewById<View>(R.id.bay_led))
-        if (on) {
+        val ring = views.bay_ring
+        if (on && ValueAnimator.areAnimatorsEnabled()) {
             if (breath?.isRunning == true) return
-            breath = ValueAnimator.ofFloat(0.4f, 1f).apply {
-                duration = 1300
-                repeatMode = ValueAnimator.REVERSE
+            breath = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1450
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = AccelerateDecelerateInterpolator()
-                addUpdateListener { animator ->
-                    val alpha = animator.animatedValue as Float
-                    leds.forEach { it.alpha = alpha }
+                addUpdateListener {
+                    val f = it.animatedValue as Float
+                    ring.scaleX = 0.45f + 0.55f * f
+                    ring.scaleY = ring.scaleX
+                    ring.alpha = 1f - f
+                    views.status_led.alpha = 0.7f + 0.3f * kotlin.math.cos(f * 6.283185f)
                 }
                 start()
             }
-        } else if (breath != null) {
+        } else {
             breath?.cancel()
             breath = null
-            leds.forEach { it.alpha = 1f }
+            ring.alpha = 0f
+            views.status_led.alpha = 1f
         }
     }
 
@@ -534,7 +722,7 @@ class MainActivity : AppCompatActivity() {
         val current = (view.getTag(R.id.tint_anim) as? Int) ?: view.backgroundTintList?.defaultColor
         if (current == to && view.backgroundTintList?.defaultColor == to) return
         tinters.remove(view)?.cancel()
-        if (current == null || current == to) {
+        if (!ValueAnimator.areAnimatorsEnabled() || current == null || current == to) {
             view.backgroundTintList = ColorStateList.valueOf(to)
             view.setTag(R.id.tint_anim, to)
             return

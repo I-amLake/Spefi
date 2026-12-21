@@ -1,15 +1,15 @@
 {
-  "version": "3.83",
+  "version": "3.84",
   "macos": {
-    "version": "3.83",
-    "build": 383,
+    "version": "3.84",
+    "build": 384,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Spaces out USB retries and shows when Spefi is waiting for the phone or a handshake."
+    "notes": "Shows a live icon only after the phone links, ignores stale connection status and keeps controls responsive during shutdown."
   },
   "android": {
-    "version": "3.83",
-    "versionCode": 383,
+    "version": "3.84",
+    "versionCode": 384,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Keeps the relay ready after unexpected USB interruptions and ignores callbacks from old connections."
+    "notes": "Shows pending tether actions immediately, reuses UDP receive packets and reports queue drops by direction."
   }
 }

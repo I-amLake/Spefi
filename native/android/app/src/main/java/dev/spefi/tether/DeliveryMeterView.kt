@@ -10,6 +10,26 @@ import android.util.AttributeSet
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 
+internal class MeterReading(initialColor: Int) {
+    var target = 0
+    var targetColor = initialColor
+    var shown = 0f
+    var tone = initialColor
+
+    fun update(percent: Int, color: Int): Boolean {
+        val next = percent.coerceIn(0, 100)
+        if (next == target && color == targetColor) return false
+        target = next
+        targetColor = color
+        return true
+    }
+
+    fun settle() {
+        shown = target.toFloat()
+        tone = targetColor
+    }
+}
+
 /**
  * Chamfered 16-segment delivery meter. Draws only when the reading changes.
  */
@@ -23,34 +43,42 @@ class DeliveryMeterView @JvmOverloads constructor(
         color = Color.parseColor("#141A21")
     }
     private val path = Path()
-    private var shown = 0f
-    private var target = 0
-    private var tone = Color.parseColor("#3A414C")
-    private var animator: ValueAnimator? = null
+    private val reading = MeterReading(Color.parseColor("#3A414C"))
+    private var animation: android.animation.AnimatorSet? = null
 
     fun setReading(percent: Int, color: Int) {
-        tone = color
-        val next = percent.coerceIn(0, 100)
-        if (next == target) {
-            invalidate()
+        if (!reading.update(percent, color)) {
+            if (animation?.isRunning == true && !ValueAnimator.areAnimatorsEnabled()) settle()
             return
         }
-        target = next
-        animator?.cancel()
-        animator = ValueAnimator.ofFloat(shown, next.toFloat()).apply {
-            duration = 380
+        animation?.cancel()
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            settle()
+            return
+        }
+        val fill = ValueAnimator.ofFloat(reading.shown, reading.target.toFloat()).apply {
+            addUpdateListener { reading.shown = it.animatedValue as Float; invalidate() }
+        }
+        val tint = ValueAnimator.ofArgb(reading.tone, color).apply {
+            addUpdateListener { reading.tone = it.animatedValue as Int; invalidate() }
+        }
+        animation = android.animation.AnimatorSet().apply {
+            playTogether(fill, tint)
+            duration = 300
             interpolator = DecelerateInterpolator(1.6f)
-            addUpdateListener {
-                shown = it.animatedValue as Float
-                invalidate()
-            }
             start()
         }
     }
 
+    fun settle() {
+        animation?.cancel()
+        animation = null
+        reading.settle()
+        invalidate()
+    }
+
     override fun onDetachedFromWindow() {
-        animator?.cancel()
-        animator = null
+        settle()
         super.onDetachedFromWindow()
     }
 
@@ -61,7 +89,7 @@ class DeliveryMeterView @JvmOverloads constructor(
         val totalGap = gap * (segments - 1)
         val segW = (width - totalGap) / segments
         if (segW <= 1f) return
-        val filled = shown / 100f * segments
+        val filled = reading.shown / 100f * segments
         val top = 0f
         val bottom = height.toFloat()
         for (i in 0 until segments) {
@@ -69,7 +97,7 @@ class DeliveryMeterView @JvmOverloads constructor(
             val amount = (filled - i).coerceIn(0f, 1f)
             drawChamfer(canvas, left, top, left + segW, bottom, chamfer, trackPaint)
             if (amount > 0.01f) {
-                fillPaint.color = tone
+                fillPaint.color = reading.tone
                 val right = left + segW * amount
                 canvas.save()
                 canvas.clipRect(left, top, right, bottom)

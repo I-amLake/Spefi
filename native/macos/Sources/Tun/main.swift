@@ -35,6 +35,7 @@ if CommandLine.arguments.contains("--uninstall-sudoers") {
     exit(0)
 }
 
+var launchId = ""
 var port = SpefiProto.port
 var useAdb = false
 var resetOnStart = false
@@ -43,7 +44,12 @@ var blockQuic = false
 var index = 1
 while index < CommandLine.arguments.count {
     let arg = CommandLine.arguments[index]
-    if arg == "--port", index + 1 < CommandLine.arguments.count {
+    if arg == "--launch-id", index + 1 < CommandLine.arguments.count {
+        let token = CommandLine.arguments[index + 1]
+        guard token.utf8.count == 36, let uuid = UUID(uuidString: token) else { exit(2) }
+        launchId = uuid.uuidString
+        index += 2
+    } else if arg == "--port", index + 1 < CommandLine.arguments.count {
         port = UInt16(CommandLine.arguments[index + 1]) ?? port
         index += 2
     } else if arg == "--dns-mode", index + 1 < CommandLine.arguments.count {
@@ -98,7 +104,7 @@ func writeStatus() {
     let mbpsStr = String(format: "%.1f", recvMbps)
     let linkedStr = phoneLinked ? "true" : "false"
     let json = """
-    {"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
+    {"launchId":"\(launchId)","pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
     """
     let url = URL(fileURLWithPath: statusPath)
     try? json.data(using: .utf8)?.write(to: url, options: .atomic)
@@ -481,10 +487,7 @@ while stopFlag == 0 {
                     "udp": ["txPkts": t.udpTxPkts, "rxPkts": t.udpRxPkts,
                             "rxJitterMaxMs": t.udpRxJitterMaxMs, "flows": t.udpFlows],
                     "tcp": ["txBytes": t.tcpTxBytes, "rxBytes": t.tcpRxBytes, "flows": t.tcpFlows],
-                    "phone": t.hasPhoneTelemetry ? [
-                        "udpRt": t.phoneUdpRt, "udpBulk": t.phoneUdpBulk, "udpDrop": t.phoneUdpDrop,
-                        "writerWaitMaxMs": t.phoneWriterWaitMaxMs, "usbWriteMaxMs": t.phoneUsbWriteMaxMs,
-                    ] as Any : NSNull(),
+                    "phone": t.phoneFields as Any,
                 ]
                 telemetryQueue.async {
                     defer { telemetrySlot.signal() }

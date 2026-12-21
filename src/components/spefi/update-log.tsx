@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.84",
+    title: "Responsive Controls & Clearer USB Status",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "The Mac shows a live icon only after the phone links and ignores status from older sessions",
+      "Android shows when it’s starting, stopping or waiting for USB permission",
+      "Both apps add smoother controls and meter transitions that respect reduced motion",
+    ],
+    detailed:
+      "Update both apps to see which direction dropped UDP packets in the Mac diagnostics. Idle DNS flows now close after 10 seconds. Other UDP flows keep their two-minute timeout. The Mac also avoids copying packet data into temporary checksum buffers.",
+  },
+  {
     version: "3.83",
     title: "USB Reconnection & Clearer Status",
     platforms: ["macOS", "Android", "Website"],

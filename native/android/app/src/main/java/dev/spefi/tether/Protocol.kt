@@ -112,7 +112,8 @@ class FrameWriter(
     data class Telemetry(
         val udpRtFrames: Int,
         val udpBulkFrames: Int,
-        val udpDropped: Int,
+        val udpRtDropped: Int,
+        val udpTxDropped: Int,
         val writerWaitMaxMs: Int,
         val usbWriteMaxMs: Int,
     )
@@ -141,7 +142,8 @@ class FrameWriter(
 
     private val udpRtFrames = AtomicInteger(0)
     private val udpBulkFrames = AtomicInteger(0)
-    private val udpDropped = AtomicInteger(0)
+    private val udpRtDropped = AtomicInteger(0)
+    private val udpTxDropped = AtomicInteger(0)
     private val writerWaitMaxMs = AtomicInteger(0)
     private val usbWriteMaxMs = AtomicInteger(0)
 
@@ -161,13 +163,14 @@ class FrameWriter(
     fun takeTelemetry(): Telemetry = Telemetry(
         udpRtFrames = udpRtFrames.getAndSet(0),
         udpBulkFrames = udpBulkFrames.getAndSet(0),
-        udpDropped = udpDropped.getAndSet(0),
+        udpRtDropped = udpRtDropped.getAndSet(0),
+        udpTxDropped = udpTxDropped.getAndSet(0),
         writerWaitMaxMs = writerWaitMaxMs.getAndSet(0),
         usbWriteMaxMs = usbWriteMaxMs.getAndSet(0),
     )
 
-    fun noteUdpDrop() {
-        udpDropped.incrementAndGet()
+    fun noteTxDrop() {
+        udpTxDropped.incrementAndGet()
     }
 
     fun sendRealtimeUdp(id: Int, payload: ByteArray) {
@@ -181,7 +184,7 @@ class FrameWriter(
             ) {
                 val evicted = flow.frames.removeFirst()
                 flow.queuedBytes -= evicted.bytes.size
-                udpDropped.incrementAndGet()
+                udpRtDropped.incrementAndGet()
             }
             flow.frames.addLast(Pending(frame, priority = true, enqueuedNs = nowNs))
             flow.queuedBytes += frame.size

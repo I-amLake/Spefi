@@ -12,4 +12,7 @@
     <string name="update_spefi">Update Spefi</string>
     <string name="update_browser_missing">Open the Spefi website in a browser to download the update.</string>
     <string name="intro_tagline">DIRECT USB-C 5G</string>
+    <string name="starting">Starting…</string>
+    <string name="stopping">Stopping…</string>
+    <string name="waiting_permission">Waiting for USB permission…</string>
 </resources>

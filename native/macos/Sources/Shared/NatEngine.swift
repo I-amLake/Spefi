@@ -22,6 +22,17 @@ struct TelemetryInterval {
     var phoneUdpRt: UInt32 = 0
     var phoneUdpBulk: UInt32 = 0
     var phoneUdpDrop: UInt32 = 0
+    var phoneUdpRtDrop: UInt32?
+    var phoneUdpTxDrop: UInt32?
+
+    var phoneFields: [String: UInt32]? {
+        guard hasPhoneTelemetry else { return nil }
+        var fields = ["udpRt": phoneUdpRt, "udpBulk": phoneUdpBulk, "udpDrop": phoneUdpDrop,
+                      "writerWaitMaxMs": phoneWriterWaitMaxMs, "usbWriteMaxMs": phoneUsbWriteMaxMs]
+        fields["udpRtDrop"] = phoneUdpRtDrop
+        fields["udpTxDrop"] = phoneUdpTxDrop
+        return fields
+    }
     var phoneWriterWaitMaxMs: UInt32 = 0
     var phoneUsbWriteMaxMs: UInt32 = 0
     var hasPhoneTelemetry: Bool = false
@@ -80,7 +91,11 @@ final class NatEngine {
     static let maxMss6: UInt16 = UInt16(utunMtu - 60 - 12)
     private static let maxSendBufBytes = 8 * 1024 * 1024
     private static let stallTimeoutSec: TimeInterval = 30
-    private static let udpIdleTimeoutSec: TimeInterval = 120
+    private let udpClock: () -> Date
+
+    private func expired(_ flow: Flow, at now: Date) -> Bool {
+        now.timeIntervalSince(flow.lastActive) >= (flow.key.dstPort == 53 ? 10 : 120)
+    }
     private static let pingIntervalSec: TimeInterval = 0.5
     private static let sweepIntervalSec: TimeInterval = 2.5
 
@@ -122,11 +137,14 @@ final class NatEngine {
     private var phoneUdpRtAccum: UInt32 = 0
     private var phoneUdpBulkAccum: UInt32 = 0
     private var phoneUdpDropAccum: UInt32 = 0
+    private var rtDrops: UInt32?
+    private var txDrops: UInt32?
     private var phoneWriterWaitMaxMs: UInt32 = 0
     private var phoneUsbWriteMaxMs: UInt32 = 0
     private var sawPhoneTelemetry = false
 
-    init(link: RelayLink, blockQuic: Bool = false) {
+    init(link: RelayLink, blockQuic: Bool = false, udpClock: @escaping () -> Date = Date.init) {
+        self.udpClock = udpClock
         self.link = link
         self.blockQuic = blockQuic
     }
@@ -169,6 +187,10 @@ final class NatEngine {
         out.phoneUdpRt = phoneUdpRtAccum
         out.phoneUdpBulk = phoneUdpBulkAccum
         out.phoneUdpDrop = phoneUdpDropAccum
+        out.phoneUdpRtDrop = rtDrops
+        out.phoneUdpTxDrop = txDrops
+        rtDrops = nil
+        txDrops = nil
         out.phoneWriterWaitMaxMs = phoneWriterWaitMaxMs
         out.phoneUsbWriteMaxMs = phoneUsbWriteMaxMs
         out.hasPhoneTelemetry = sawPhoneTelemetry
@@ -232,10 +254,7 @@ final class NatEngine {
             do {
                 repeat {
                     let frame = try link.recv()
-                    let effects = mutate { effects in
-                        self.handleFrame(frame, effects: &effects)
-                    }
-                    flush(effects)
+                    receive(frame)
                 } while link.hasBufferedFrame() && !isStopped()
             } catch {
                 lastError = "recv: \(error)"
@@ -251,13 +270,14 @@ final class NatEngine {
         return stopped
     }
 
-    private func sweepFlows() {
+    func sweepFlows() {
         let effects = mutate { effects in
             let now = Date()
+            let udpNow = udpClock()
             let snapshot = Array(self.flows.values)
             for flow in snapshot {
                 if flow.udp {
-                    if now.timeIntervalSince(flow.lastActive) > Self.udpIdleTimeoutSec {
+                    if expired(flow, at: udpNow) {
                         effects.frames.append((SpefiProto.udpClose, flow.id, [], .control))
                         self.drop(flow)
                     }
@@ -303,6 +323,10 @@ final class NatEngine {
 
     var onDisconnectAck: (() -> Void)?
 
+    func receive(_ frame: Frame) {
+        flush(mutate { self.handleFrame(frame, effects: &$0) })
+    }
+
     private func handleFrame(_ frame: Frame, effects: inout Effects) {
         switch frame.type {
         case SpefiProto.disconnectAck:
@@ -344,6 +368,10 @@ final class NatEngine {
                 }
             }
             if frame.payload.count >= 36 {
+                if frame.payload.count >= 44 {
+                    rtDrops = (rtDrops ?? 0) &+ read32(frame.payload, 36)
+                    txDrops = (txDrops ?? 0) &+ read32(frame.payload, 40)
+                }
                 sawPhoneTelemetry = true
                 phoneUdpRtAccum &+= read32(frame.payload, 16)
                 phoneUdpBulkAccum &+= read32(frame.payload, 20)
@@ -418,7 +446,7 @@ final class NatEngine {
                 }
             }
             flow.lastUdpRxNs = nowNs
-            flow.lastActive = Date()
+            flow.lastActive = udpClock()
             effects.packets.append((flow.key.af, udpPacket(flow, payload: frame.payload)))
         case SpefiProto.udpClose:
             if let flow = byId[frame.id] { drop(flow) }
@@ -618,6 +646,12 @@ final class NatEngine {
         guard length >= 8, length <= segment.count else { return }
         let payload = Array(segment[8..<length])
         let key = FlowKey(af: af, src: Data(src), srcPort: srcPort, dst: Data(dst), dstPort: dstPort)
+        // A packet can arrive between the idle deadline and the periodic sweep.
+        let now = udpClock()
+        if let old = flows[key], old.udp, expired(old, at: now) {
+            effects.frames.append((SpefiProto.udpClose, old.id, [], .control))
+            drop(old)
+        }
         let flow: Flow
         if let existing = flows[key] {
             flow = existing
@@ -628,7 +662,7 @@ final class NatEngine {
             byId[flow.id] = flow
             effects.frames.append((SpefiProto.udpOpen, flow.id, endpointPayload(af: af, addr: dst, port: dstPort), .control))
         }
-        flow.lastActive = Date()
+        flow.lastActive = now
         intervalUdpTxPkts &+= 1
 
         let nowNs = DispatchTime.now().uptimeNanoseconds
@@ -854,7 +888,7 @@ final class NatEngine {
         ip[9] = proto
         ip.replaceSubrange(12..<16, with: src.prefix(4))
         ip.replaceSubrange(16..<20, with: dst.prefix(4))
-        let c = internetChecksum(Array(ip[0..<20]))
+        let c = internetChecksum(ip[0..<20])
         put16(c, &ip, 10)
         ip.replaceSubrange(20..<ip.count, with: segment)
         return ip

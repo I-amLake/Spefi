@@ -193,8 +193,11 @@ class TetherService : Service() {
             registerReceiver(detachReceiver, filter)
         }
         detachRegistered = true
+        val gen = serviceGeneration
         val binder = CellularBinder(this) { up ->
-            publish { it.copy(cellular = up) }
+            main.post {
+                if (started && gen == serviceGeneration) publish { it.copy(cellular = up) }
+            }
         }
         cellular = binder
         binder.start()
@@ -228,7 +231,8 @@ class TetherService : Service() {
         val gen = synchronized(usbGate) { serviceGeneration }
         val server = RelayServer(
             cellular = binder,
-            onMac = { connected ->
+            onMac = { connected -> main.post {
+                if (!started || gen != serviceGeneration) return@post
                 publish {
                     it.copy(
                         macConnected = connected,
@@ -237,8 +241,10 @@ class TetherService : Service() {
                         sentMbps = if (connected) it.sentMbps else 0.0,
                     )
                 }
-            },
-            onFlows = { n -> publish { it.copy(flows = n) } },
+            } },
+            onFlows = { n -> main.post {
+                if (started && gen == serviceGeneration) publish { it.copy(flows = n) }
+            } },
             onRemoteDisconnect = { noteRemoteDisconnect(gen) },
             onLinkClosed = { noteLinkClosed(gen) },
         )
@@ -445,8 +451,13 @@ class TetherService : Service() {
         main.removeCallbacks(accessoryWatchdog)
         main.removeCallbacks(metricsTicker)
         val previousReader = closeAccessory()
-        previousReader?.join(1500)
-        relay?.stop()
+        val previousAccept = relay?.stop()
+        if (previousReader != null || previousAccept != null) {
+            teardown.execute {
+                previousReader?.join(1500)
+                previousAccept?.join(1500)
+            }
+        }
         relay = null
         cellular?.stop()
         cellular = null
@@ -530,6 +541,9 @@ class TetherService : Service() {
     }
 
     companion object {
+        private val teardown = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "spefi-teardown")
+        }
         private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
         const val ACTION_STOP = "dev.spefi.tether.STOP"
         const val ACTION_USB_ACCESSORY_ATTACHED = "dev.spefi.tether.USB_ACCESSORY_ATTACHED"

@@ -76,9 +76,8 @@ private enum HelperAuth {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
         proc.arguments = ["-n", installedHelperPath, "--check"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
         } catch {
@@ -92,10 +91,9 @@ private enum HelperAuth {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
         proc.arguments = ["-n", installedHelperPath, "--uninstall-sudoers"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        try? proc.run()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do { try proc.run() } catch { return }
         proc.waitUntilExit()
     }
 
@@ -131,6 +129,7 @@ private enum HelperAuth {
             inPipe.fileHandleForWriting.write(data)
         }
         try? inPipe.fileHandleForWriting.close()
+        _ = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         return proc.terminationStatus == 0
     }
@@ -208,9 +207,9 @@ private enum HelperAuth {
             inPipe.fileHandleForWriting.write(data)
         }
         try? inPipe.fileHandleForWriting.close()
+        let errData = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let errData = outPipe.fileHandleForReading.readDataToEndOfFile()
             let errText = String(data: errData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return errText.isEmpty ? "Helper setup failed (exit \(proc.terminationStatus))." : errText
@@ -259,32 +258,49 @@ final class AppModel: ObservableObject {
     private var helper: Process?
     private var pendingResetAfterAuth = false
 
-    init() {
+    @Published private(set) var restarting = false
+    @Published private(set) var panelVisible = false
+    private(set) var activeLaunchId: String?
+    private var stopping: Task<Void, Never>?
+    private var quitting = false
+    private var forwarding = false
+    private var checking = false
+    private var checkAfter = Date.distantPast
+    private var adbDownload: Task<URL, Error>?
+    private let commandQueue = DispatchQueue(label: "dev.spefi.commands")
+    private let helperCommand: URL
+    private let statusURL: URL
+    private let stopCommand: @Sendable () -> Void
+    private let authMode: @Sendable () -> AuthPersistence?
+
+    init(helperCommand: URL = URL(fileURLWithPath: "/usr/bin/sudo"),
+         statusURL: URL = URL(fileURLWithPath: "/tmp/spefi-status.json"),
+         stop: (@Sendable () -> Void)? = nil,
+         auth: (@Sendable () -> AuthPersistence?)? = nil) {
+        self.helperCommand = helperCommand
+        self.statusURL = statusURL
+        self.stopCommand = stop ?? { AppModel.requestGracefulStop() }
+        self.authMode = auth ?? { HelperAuth.currentValidMode() }
+        let lookup = authMode
         Task { [weak self] in
-            let mode = await Task.detached { HelperAuth.currentValidMode() }.value
+            let mode = await Task.detached { lookup() }.value
             await MainActor.run {
-                guard let self else { return }
+                guard let self, self.activeLaunchId == nil, !self.quitting else { return }
                 self.savedAuthMode = mode
                 if let mode { self.authPersistence = mode }
             }
-        }
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            Self.sendStopSignal()
         }
     }
 
     func playIntroIfNeeded() {
         guard showIntro, !introStarted else { return }
         introStarted = true
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { showIntro = false; return }
         withAnimation(.easeOut(duration: 0.55)) {
             introProgress = 1
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
-            withAnimation(.easeOut(duration: 0.25)) {
+            withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.25)) {
                 self?.showIntro = false
             }
         }
@@ -299,42 +315,25 @@ final class AppModel: ObservableObject {
     }
 
     func connect() {
-        guard !busy else { return }
-        pendingResetAfterAuth = false
-        Task { await self.authenticateAndStart(reset: false) }
+        guard !busy, !up, !quitting, helper == nil, stopping == nil else { return }
+        beginLaunch(reset: false)
+    }
+
+    private func beginLaunch(reset: Bool) {
+        let id = UUID().uuidString
+        activeLaunchId = id
+        busy = true
+        pendingResetAfterAuth = reset
+        Task { await authenticateAndStart(reset: reset, id: id) }
     }
 
     func restart() {
         guard canRestart else { return }
-        busy = true
-        pendingResetAfterAuth = true
-        detail = "Restarting tether and resetting USB pipe…"
-        forwardTimer?.invalidate()
-        statusTimer?.invalidate()
-        let currentHelper = helper
-        helper = nil
-        Task { [weak self] in
-            guard let self else { return }
-            await Task.detached {
-                Self.sendStopSignal()
-                if let proc = currentHelper, proc.isRunning {
-                    let deadline = Date().addingTimeInterval(2.0)
-                    while proc.isRunning && Date() < deadline {
-                        usleep(50_000)
-                    }
-                    if proc.isRunning { proc.terminate() }
-                }
-            }.value
-            self.up = false
-            self.flows = 0
-            self.recvPct = 0
-            self.recvMbps = 0.0
-            await self.authenticateAndStart(reset: true)
-        }
+        stop(restart: true)
     }
 
     func submitPassword() {
-        guard !busy else { return }
+        guard !busy, !quitting, let id = activeLaunchId else { return }
         let candidate = passwordInput
         guard !candidate.isEmpty else {
             authError = "Enter your Mac login password."
@@ -347,12 +346,14 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let ok = await Task.detached { HelperAuth.verifyAdminPassword(candidate) }.value
+            guard activeLaunchId == id else { return }
             guard ok else {
                 self.busy = false
                 self.authError = "Incorrect Mac password. Try again."
                 return
             }
             let installErr = await Task.detached { HelperAuth.install(password: candidate, mode: mode) }.value
+            guard activeLaunchId == id else { return }
             if let installErr {
                 self.busy = false
                 self.authError = installErr
@@ -361,11 +362,14 @@ final class AppModel: ObservableObject {
             self.savedAuthMode = mode
             self.passwordInput = ""
             self.needsPasswordPrompt = false
-            await self.startTunnel(reset: shouldReset)
+            await self.startTunnel(reset: shouldReset, id: id)
         }
     }
 
     func cancelPasswordPrompt() {
+        guard !busy else { return }
+        activeLaunchId = nil
+        restarting = false
         needsPasswordPrompt = false
         passwordInput = ""
         authError = nil
@@ -380,15 +384,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func disconnect() {
-        busy = true
-        needsPasswordPrompt = false
-        forwardTimer?.invalidate()
-        statusTimer?.invalidate()
-        Self.requestGracefulStop()
-        if let adb = adbURL {
-            _ = run(adb, ["forward", "--remove", "tcp:8400"])
-        }
+    private func clearLink() {
         up = false
         phoneLinked = false
         flows = 0
@@ -396,34 +392,88 @@ final class AppModel: ObservableObject {
         carrierName = "—"
         recvPct = 0
         recvMbps = 0.0
-        busy = false
-        detail = "Disconnected. Routes are removed by the helper."
-        refreshDevices()
     }
 
-    func checkForUpdate() {
-        let current = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0
-        Task.detached { [weak self] in
-            guard let url = URL(string: "https://spefi.pages.dev/downloads/version.json"),
-                  let data = try? Data(contentsOf: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let mac = json["macos"] as? [String: Any],
-                  let build = mac["build"] as? Int,
-                  build > current,
-                  let link = mac["downloadUrl"] as? String,
-                  let download = URL(string: link)
-            else { return }
-            let notes = mac["notes"] as? String ?? ""
-            await MainActor.run { [weak self] in
-                self?.updateDownload = download
-                self?.updateNotes = notes
-                self?.updateAvailable = true
+    func disconnect() { stop(restart: false) }
+
+    func prepareToQuit() async {
+        quitting = true
+        stop(restart: false)
+        await stopping?.value
+    }
+
+    private func stop(restart: Bool) {
+        guard stopping == nil else { return }
+        let retiring = helper
+        let adb = adbFallback ? adbURL : nil
+        let signal = stopCommand
+        restarting = restart
+        busy = true
+        needsPasswordPrompt = false
+        detail = restart ? "Restarting tether…" : "Disconnecting…"
+        forwardTimer?.invalidate()
+        statusTimer?.invalidate()
+        activeLaunchId = nil
+        clearLink()
+        // Invalidate old callbacks before yielding. Keep the launch gate closed
+        // until the retired process has actually exited, even after STOP says OK.
+        stopping = Task {
+            if let retiring {
+                await Task.detached {
+                    if retiring.isRunning { signal() }
+                    let deadline = ProcessInfo.processInfo.systemUptime + 2
+                    while retiring.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+                        usleep(25_000)
+                    }
+                }.value
+            }
+            if let adb { _ = await command(adb, ["forward", "--remove", "tcp:8400"]) }
+            stopping = nil
+            if let retiring, retiring.isRunning {
+                restarting = false
+                busy = false
+                up = true
+                detail = "Helper still stopping. Retry Disconnect if needed."
+                return
+            }
+            helper = nil
+            if restart && !quitting {
+                beginLaunch(reset: true)
+            } else {
+                restarting = false
+                busy = false
+                detail = "Disconnected."
+                if !quitting { refreshDevices() }
             }
         }
     }
 
+    func checkForUpdate() {
+        guard !checking, Date() >= checkAfter,
+              let url = URL(string: "https://spefi.pages.dev/downloads/version.json") else { return }
+        checking = true
+        let current = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0
+        Task {
+            defer { checking = false }
+            checkAfter = Date().addingTimeInterval(30)
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let mac = json["macos"] as? [String: Any],
+                  let build = mac["build"] as? Int,
+                  let link = mac["downloadUrl"] as? String, let download = URL(string: link)
+            else { return }
+            checkAfter = Date().addingTimeInterval(300)
+            updateAvailable = build > current
+            updateDownload = updateAvailable ? download : nil
+            updateNotes = mac["notes"] as? String ?? ""
+        }
+    }
+
     func installUpdate() {
-        guard let download = updateDownload else { return }
+        guard !busy, let download = updateDownload else { return }
+        let id = activeLaunchId
         busy = true
         detail = "Downloading the Spefi update…"
         Task.detached { [weak self] in
@@ -432,12 +482,14 @@ final class AppModel: ObservableObject {
                 let dest = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Spefi.dmg")
                 try data.write(to: dest, options: .atomic)
                 await MainActor.run { [weak self] in
+                    guard self?.activeLaunchId == id, self?.quitting == false, self?.stopping == nil else { return }
                     NSWorkspace.shared.open(dest)
                     self?.busy = false
                     self?.detail = "Update disk opened. Drag Spefi into Applications, then reopen it."
                 }
             } catch {
                 await MainActor.run { [weak self] in
+                    guard self?.activeLaunchId == id, self?.quitting == false, self?.stopping == nil else { return }
                     self?.busy = false
                     self?.detail = "Update download failed: \(error.localizedDescription)"
                 }
@@ -445,23 +497,34 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func authenticateAndStart(reset: Bool) async {
+    private func authenticateAndStart(reset: Bool, id: String) async {
+        guard activeLaunchId == id else { return }
+        let lookup = authMode
         busy = true
         authError = nil
-        let mode = await Task.detached { HelperAuth.currentValidMode() }.value
+        let mode = await Task.detached { lookup() }.value
+        guard activeLaunchId == id else { return }
         if let mode {
             savedAuthMode = mode
-            await startTunnel(reset: reset)
+            await startTunnel(reset: reset, id: id)
             return
         }
         savedAuthMode = nil
         busy = false
         pendingResetAfterAuth = reset
+        restarting = false
         needsPasswordPrompt = true
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func startTunnel(reset: Bool) async {
+    private func startTunnel(reset: Bool, id: String) async {
+        defer {
+            if activeLaunchId == id && helper == nil {
+                activeLaunchId = nil
+                restarting = false
+            }
+        }
+        restarting = reset
         detail = adbFallback
             ? "Preparing adb and the tunnel helper."
             : (reset ? "Resetting USB accessory pipe…" : "Opening the USB accessory.")
@@ -469,9 +532,12 @@ final class AppModel: ObservableObject {
             var args: [String] = []
             if adbFallback {
                 let adb = try await resolveAdb()
+                guard activeLaunchId == id else { return }
                 adbURL = adb
-                _ = run(adb, ["start-server"])
-                let devices = run(adb, ["devices"])
+                _ = await command(adb, ["start-server"])
+                guard activeLaunchId == id else { return }
+                let devices = await command(adb, ["devices"])
+                guard activeLaunchId == id else { return }
                 let line = parseDevice(devices.1)
                 deviceLine = line ?? "No phone in adb devices"
                 guard line != nil else {
@@ -479,7 +545,8 @@ final class AppModel: ObservableObject {
                     detail = "ADB fallback needs USB debugging and the RSA prompt. Leave the checkbox off for a normal cable."
                     return
                 }
-                let forwarded = run(adb, ["forward", "tcp:8400", "tcp:8400"])
+                let forwarded = await command(adb, ["forward", "tcp:8400", "tcp:8400"])
+                guard activeLaunchId == id else { return }
                 if forwarded.0 != 0 {
                     busy = false
                     detail = "adb forward failed: \(forwarded.1)"
@@ -493,12 +560,20 @@ final class AppModel: ObservableObject {
             }
             args.append(contentsOf: ["--dns-mode", dnsMode.rawValue])
             if blockQuic { args.append("--block-quic") }
-            try launchHelper(arguments: args)
+            // Retain the existing orphan cleanup before a new launch.
+            if helperCommand.path == "/usr/bin/sudo" {
+                await Task.detached { Self.sendStopSignal() }.value
+            }
+            guard activeLaunchId == id else { return }
+            try launchHelper(arguments: args, id: id)
             busy = false
             up = true
             detail = reset ? "Reconnecting over USB-C…" : "Helper is up. Waiting for phone link…"
-            watch()
+            watch(id: id)
         } catch {
+            guard activeLaunchId == id else { return }
+            activeLaunchId = nil
+            restarting = false
             busy = false
             up = false
             phoneLinked = false
@@ -507,38 +582,60 @@ final class AppModel: ObservableObject {
     }
 
     private func lookForDevice() async {
+        let id = activeLaunchId
+        guard !busy, !quitting, adbFallback else { return }
         guard let adb = try? await resolveAdb() else {
-            deviceLine = "adb will download on first connect"
+            if activeLaunchId == id && !busy && adbFallback { deviceLine = "adb will download on first connect" }
             return
         }
+        guard activeLaunchId == id, !busy, adbFallback else { return }
         adbURL = adb
-        let devices = run(adb, ["devices"])
+        let devices = await command(adb, ["devices"])
+        guard activeLaunchId == id, !busy, adbFallback else { return }
         deviceLine = parseDevice(devices.1) ?? "No phone yet"
     }
 
-    private func watch() {
+    private func watch(id: String) {
         forwardTimer?.invalidate()
-        statusTimer?.invalidate()
-        forwardTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.adbFallback, let adb = self.adbURL, self.up else { return }
-                _ = self.run(adb, ["forward", "tcp:8400", "tcp:8400"])
+        if adbFallback {
+            forwardTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.activeLaunchId == id, !self.forwarding,
+                          let adb = self.adbURL, self.up else { return }
+                    self.forwarding = true
+                    _ = await self.command(adb, ["forward", "tcp:8400", "tcp:8400"])
+                    self.forwarding = false
+                }
             }
         }
-        statusTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.readStatus() }
+        watchStatus(id: id)
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        guard visible != panelVisible else { return }
+        panelVisible = visible
+        if let id = activeLaunchId, helper != nil { watchStatus(id: id) }
+    }
+
+    private func watchStatus(id: String) {
+        statusTimer?.invalidate()
+        readStatus(id: id)
+        statusTimer = Timer.scheduledTimer(withTimeInterval: panelVisible ? 0.35 : 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.readStatus(id: id) }
         }
     }
 
-    private func readStatus() {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: "/tmp/spefi-status.json")),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
+    func readStatus(id: String) {
+        guard activeLaunchId == id, helper?.isRunning == true,
+              let data = try? Data(contentsOf: statusURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["launchId"] as? String == id else { return }
         let state = json["state"] as? String ?? ""
         let text = json["detail"] as? String ?? ""
         let flows = json["flows"] as? Int ?? 0
         self.flows = flows
-        self.phoneLinked = (json["phoneLinked"] as? Bool) ?? (state == "up")
+        self.phoneLinked = state == "up" && (json["phoneLinked"] as? Bool ?? true)
+        if phoneLinked || state == "error" { restarting = false }
         self.recvPct = json["recvPct"] as? Int ?? 0
         self.recvMbps = json["recvMbps"] as? Double ?? 0.0
         if let name = json["ifname"] as? String, !name.isEmpty, state == "up" {
@@ -560,35 +657,35 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func launchHelper(arguments: [String]) throws {
-        guard FileManager.default.isExecutableFile(atPath: HelperAuth.installedHelperPath) else {
+    private func launchHelper(arguments: [String], id: String) throws {
+        guard helperCommand.path != "/usr/bin/sudo" || FileManager.default.isExecutableFile(atPath: HelperAuth.installedHelperPath) else {
             throw LinkBox(message: "spefi-tun helper is not installed yet")
         }
-        Self.sendStopSignal()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-        process.arguments = ["-n", HelperAuth.installedHelperPath] + arguments
+        process.executableURL = helperCommand
+        process.arguments = ["-n", HelperAuth.installedHelperPath, "--launch-id", id] + arguments
         let outPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = outPipe
         try process.run()
         self.helper = process
         Task.detached { [weak self] in
-            process.waitUntilExit()
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
             let text = String(data: data, encoding: .utf8) ?? ""
             let status = process.terminationStatus
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                if self.helper === process {
+                if self.helper === process && self.stopping == nil &&
+                    (self.activeLaunchId == id || self.activeLaunchId == nil) {
                     self.helper = nil
-                    self.up = false
-                    self.phoneLinked = false
+                    self.activeLaunchId = nil
+                    self.forwardTimer?.invalidate()
+                    self.statusTimer?.invalidate()
+                    self.clearLink()
+                    self.restarting = false
                     self.busy = false
-                    self.ifaceName = "—"
-                    self.carrierName = "—"
-                    self.recvPct = 0
-                    self.recvMbps = 0.0
+                    if status == 0 { self.detail = "Disconnected." }
                     if status != 0 && !text.isEmpty {
                         self.detail = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
@@ -602,11 +699,14 @@ final class AppModel: ObservableObject {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
             proc.arguments = ["-n", HelperAuth.installedHelperPath, "--stop"]
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = pipe
-            try? proc.run()
-            proc.waitUntilExit()
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {
+                // The local control socket below also works without sudo.
+            }
         }
         sendStopSignal()
     }
@@ -651,7 +751,11 @@ final class AppModel: ObservableObject {
         for url in candidates where FileManager.default.isExecutableFile(atPath: url.path) {
             return url
         }
-        return try await downloadAdb()
+        if let adbDownload { return try await adbDownload.value }
+        let download = Task { try await downloadAdb() }
+        adbDownload = download
+        defer { adbDownload = nil }
+        return try await download.value
     }
 
     private func downloadAdb() async throws -> URL {
@@ -668,7 +772,7 @@ final class AppModel: ObservableObject {
             try FileManager.default.removeItem(at: zip)
         }
         try FileManager.default.moveItem(at: file, to: zip)
-        let unzip = run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-o", zip.path, "-d", dir.path])
+        let unzip = await command(URL(fileURLWithPath: "/usr/bin/unzip"), ["-o", zip.path, "-d", dir.path])
         if unzip.0 != 0 { throw LinkBox(message: "unzip failed: \(unzip.1)") }
         let adb = dir.appendingPathComponent("platform-tools/adb")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adb.path)
@@ -693,7 +797,15 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    private func run(_ url: URL, _ args: [String]) -> (Int32, String) {
+    // Serialize forward/remove in submission order, including a final removal
+    // queued while an earlier forward command is still in progress.
+    private func command(_ url: URL, _ args: [String]) async -> (Int32, String) {
+        await withCheckedContinuation { continuation in
+            commandQueue.async { continuation.resume(returning: Self.run(url, args)) }
+        }
+    }
+
+    nonisolated private static func run(_ url: URL, _ args: [String]) -> (Int32, String) {
         let process = Process()
         process.executableURL = url
         process.arguments = args
@@ -701,8 +813,8 @@ final class AppModel: ObservableObject {
         process.standardOutput = pipe
         process.standardError = pipe
         do { try process.run() } catch { return (-1, "\(error)") }
-        process.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 }

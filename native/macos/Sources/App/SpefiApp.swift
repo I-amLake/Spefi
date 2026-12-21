@@ -45,13 +45,13 @@ final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = MenuMark.image(live: model.up)
+            button.image = MenuMark.image(live: model.up && model.phoneLinked)
             button.toolTip = "Spefi"
             button.target = self
             button.action = #selector(togglePanel)
         }
-        liveSubscription = model.$up.sink { [weak self] up in
-            self?.statusItem.button?.image = MenuMark.image(live: up)
+        liveSubscription = model.$up.combineLatest(model.$phoneLinked).sink { [weak self] up, linked in
+            self?.statusItem.button?.image = MenuMark.image(live: up && linked)
         }
 
         panel = TetherPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
@@ -86,11 +86,20 @@ final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         hostingView.layoutSubtreeIfNeeded()
         contentHeight = max(contentHeight, hostingView.fittingSize.height)
+        model.setPanelVisible(true)
         model.refreshDevices()
         model.checkForUpdate()
         positionPanel(animated: false)
         NSApp.activate(ignoringOtherApps: true)
+        let fade = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.alphaValue = fade ? 0 : 1
         panel.makeKeyAndOrderFront(nil)
+        if fade {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                panel.animator().alphaValue = 1
+            }
+        }
         installEventMonitors()
     }
 
@@ -116,6 +125,7 @@ final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc private func repositionPanel() { positionPanel(animated: false) }
 
     @objc private func closePanel() {
+        model.setPanelVisible(false)
         panel.orderOut(nil)
         removeEventMonitors()
     }
@@ -141,6 +151,27 @@ final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil
         globalMonitor = nil
+    }
+
+    private var awaitingTermination = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !awaitingTermination else { return .terminateLater }
+        awaitingTermination = true
+        Task {
+            await model.prepareToQuit()
+            finishTermination()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.finishTermination()
+        }
+        return .terminateLater
+    }
+
+    private func finishTermination() {
+        guard awaitingTermination else { return }
+        awaitingTermination = false
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

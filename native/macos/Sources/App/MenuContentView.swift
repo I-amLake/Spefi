@@ -10,6 +10,12 @@ private struct PanelContentHeight: PreferenceKey {
 
 struct MenuContentView: View {
     @ObservedObject var model: AppModel
+    @Namespace private var authSelection
+    @Namespace private var dnsSelection
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    private var motion: Bool { !reducedMotion && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var spring: Animation? { motion ? .spring(response: 0.3, dampingFraction: 0.84) : nil }
+    private var digits: Animation? { motion ? .snappy(duration: 0.25) : nil }
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
     private let void = Color(red: 0.035, green: 0.047, blue: 0.071)
@@ -54,12 +60,14 @@ struct MenuContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 telemetry
                 if model.needsPasswordPrompt {
-                    passwordLocker
+                    passwordLocker.transition(motion ? .move(edge: .top).combined(with: .opacity) : .identity)
                 } else {
                     actions
                 }
                 settings
             }
+            .animation(spring, value: model.needsPasswordPrompt)
+            .animation(spring, value: model.debugOpen)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
 
@@ -111,7 +119,7 @@ struct MenuContentView: View {
                         .padding(.top, 4)
                     }
                 }
-                .transition(.opacity)
+                .transition(motion ? .opacity : .identity)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -143,6 +151,11 @@ struct MenuContentView: View {
             Spacer(minLength: 8)
             HStack(spacing: 6) {
                 Circle().fill(led).frame(width: 6, height: 6)
+                    .background {
+                        if motion && model.panelVisible && (model.up || model.busy) {
+                            StatusRing(color: led)
+                        }
+                    }
                 Text(badge)
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(steel)
@@ -162,6 +175,8 @@ struct MenuContentView: View {
                     .foregroundStyle(dim)
                 Spacer()
                 Text("\(model.flows)")
+                    .contentTransition(motion ? .numericText() : .identity)
+                    .animation(digits, value: model.flows)
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .foregroundStyle(ink)
             }
@@ -205,6 +220,9 @@ struct MenuContentView: View {
                     Text(model.up && model.phoneLinked
                          ? String(format: "%d%% · %.1f Mbps", model.recvPct, model.recvMbps)
                          : "—")
+                        .contentTransition(motion ? .numericText() : .identity)
+                        .animation(digits, value: model.recvPct)
+                        .animation(digits, value: model.recvMbps)
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(meterColor)
                 }
@@ -213,9 +231,9 @@ struct MenuContentView: View {
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Color.white.opacity(0.08))
                         RoundedRectangle(cornerRadius: 4)
-                            .fill(meterColor)
+                            .fill(LinearGradient(colors: [meterColor.opacity(0.72), meterColor], startPoint: .leading, endPoint: .trailing))
                             .frame(width: geo.size.width * CGFloat(model.up && model.phoneLinked ? max(0, min(100, model.recvPct)) : 0) / 100.0)
-                            .animation(.easeOut(duration: 0.35), value: model.recvPct)
+                            .animation(motion ? .spring(response: 0.35, dampingFraction: 0.82) : nil, value: model.recvPct)
                     }
                 }
                 .frame(height: 6)
@@ -254,9 +272,13 @@ struct MenuContentView: View {
                 model.restart()
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("Restart Tether")
+                    if model.restarting && motion && model.panelVisible {
+                        RestartIcon()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    Text(model.restarting ? "Restarting…" : "Restart Tether")
                         .font(.system(size: 13, weight: .semibold))
                 }
                 .foregroundStyle(model.canRestart ? sapphire : dim)
@@ -269,9 +291,9 @@ struct MenuContentView: View {
                         .stroke(model.canRestart ? sapphire.opacity(0.65) : Color.white.opacity(0.07), lineWidth: 1)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle(radius: 10))
             .disabled(!model.canRestart)
-            .animation(.easeOut(duration: 0.2), value: model.canRestart)
+            .animation(spring, value: model.canRestart)
         }
     }
 
@@ -288,16 +310,24 @@ struct MenuContentView: View {
             HStack(spacing: 6) {
                 ForEach(AuthPersistence.allCases, id: \.self) { mode in
                     let selected = model.authPersistence == mode
-                    Button(mode.label) {
-                        model.authPersistence = mode
+                    Button {
+                        withAnimation(spring) { model.authPersistence = mode }
+                    } label: {
+                        Text(mode.label)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(selected ? void : steel)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background {
+                                RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.06))
+                                if selected {
+                                    RoundedRectangle(cornerRadius: 7).fill(sapphire)
+                                        .matchedGeometryEffect(id: "selection", in: authSelection)
+                                }
+                            }
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(selected ? void : steel)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(selected ? sapphire : Color.white.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .buttonStyle(PressStyle(radius: 7))
                 }
             }
 
@@ -314,27 +344,32 @@ struct MenuContentView: View {
             }
 
             HStack(spacing: 8) {
-                Button("Cancel") {
+                Button {
                     model.cancelPasswordPrompt()
+                } label: {
+                    Text("Cancel")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(steel)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.06))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(steel)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .buttonStyle(PressStyle(radius: 8))
+                .disabled(model.busy)
 
-                Button(model.busy ? "Checking…" : "Save & Connect") {
+                Button {
                     model.submitPassword()
+                } label: {
+                    Text(model.busy ? "Checking…" : "Save & Connect")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(void)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(void)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(ink)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .buttonStyle(PressStyle(radius: 8))
                 .disabled(model.busy)
             }
         }
@@ -356,7 +391,8 @@ struct MenuContentView: View {
                         Button("Forget") {
                             model.forgetPassword()
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressStyle(radius: 5, inset: 4))
+                        .disabled(model.busy)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(copper)
                     }
@@ -369,16 +405,24 @@ struct MenuContentView: View {
                     HStack(spacing: 6) {
                         ForEach(DnsMode.allCases, id: \.self) { mode in
                             let selected = model.dnsMode == mode
-                            Button(mode.label) {
-                                model.dnsMode = mode
+                            Button {
+                                withAnimation(spring) { model.dnsMode = mode }
+                            } label: {
+                                Text(mode.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(selected ? void : steel)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                                    .background {
+                                        RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.06))
+                                        if selected {
+                                            RoundedRectangle(cornerRadius: 7).fill(sapphire)
+                                                .matchedGeometryEffect(id: "selection", in: dnsSelection)
+                                        }
+                                    }
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
                             }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(selected ? void : steel)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(selected ? sapphire : Color.white.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .buttonStyle(PressStyle(radius: 7))
                             .disabled(model.up || model.busy)
                         }
                     }
@@ -430,7 +474,7 @@ struct MenuContentView: View {
             .padding(.vertical, 8)
             .padding(.horizontal, 10)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle(radius: 10))
         .foregroundStyle(ink)
         .background(copper.opacity(0.18))
         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -440,17 +484,18 @@ struct MenuContentView: View {
     }
 
     private var quitBar: some View {
-        Button("Quit") {
-            model.disconnect()
+        Button {
             NSApplication.shared.terminate(nil)
+        } label: {
+            Text("Quit")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(ink)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(ink)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .buttonStyle(PressStyle(radius: 8))
         .keyboardShortcut("q")
     }
 }
@@ -513,8 +558,67 @@ private struct TetherButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(up ? drop.opacity(0.85) : Color.clear, lineWidth: 1)
             )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.82), value: up)
-            .animation(.spring(response: 0.3, dampingFraction: 0.82), value: configuration.isPressed)
+            .modifier(PressFeedback(pressed: configuration.isPressed, radius: 12))
+            .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.18), value: up)
+    }
+}
+
+private final class HoverState: ObservableObject {
+    @Published var active = false
+}
+
+private struct PressFeedback: ViewModifier {
+    let pressed: Bool
+    let radius: CGFloat
+    @StateObject private var hover = HoverState()
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    func body(content: Content) -> some View {
+        let motion = !reduce && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let shape = RoundedRectangle(cornerRadius: radius)
+        content
+            .contentShape(shape)
+            .overlay(shape.fill(.white.opacity(enabled && hover.active ? 0.09 : 0)).allowsHitTesting(false))
+            .onHover { hover.active = $0 }
+            .opacity(enabled ? (pressed ? 0.83 : 1) : 0.64)
+            .scaleEffect(pressed && motion ? 0.97 : 1)
+            .animation(motion ? .spring(response: 0.20, dampingFraction: 0.72) : nil, value: pressed)
+            .animation(motion ? .easeOut(duration: 0.12) : nil, value: hover.active)
+            .animation(motion ? .easeOut(duration: 0.16) : nil, value: enabled)
+    }
+}
+
+private struct PressStyle: ButtonStyle {
+    let radius: CGFloat
+    var inset: CGFloat = 0
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.padding(inset)
+            .modifier(PressFeedback(pressed: configuration.isPressed, radius: radius))
+    }
+}
+
+private struct StatusRing: View {
+    let color: Color
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { frame in
+            let phase = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.55) / 1.55
+            Circle().stroke(color, lineWidth: 0.8)
+                .scaleEffect(1 + 1.3 * phase)
+                .opacity(0.85 * (1 - phase))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct RestartIcon: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60)) { frame in
+            let phase = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.85) / 0.85
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 12, weight: .semibold))
+                .rotationEffect(.degrees(360 * phase))
+        }
+        .accessibilityHidden(true)
     }
 }

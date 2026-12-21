@@ -140,3 +140,94 @@ do {
 timedOut.close()
 injectedKr = 0
 print("Passed simulated USB HELLO write timeout.")
+
+// Independent contiguous reference using the original wire pseudo-headers.
+func reference(_ bytes: [UInt8]) -> UInt16 {
+    var sum = 0
+    for (i, byte) in bytes.enumerated() {
+        sum += Int(byte) << (i % 2 == 0 ? 8 : 0)
+    }
+    while sum > 65535 { sum = (sum & 65535) + (sum >> 16) }
+    return ~UInt16(sum)
+}
+for size in [0,1,2,3,19,20,21,127,1400,4097,65515] {
+    let body = (0..<size).map { UInt8(truncatingIfNeeded: $0 * 73 + 11) }
+    let padded: [UInt8] = [0,1,2] + body + [0]
+    precondition(internetChecksum(padded[3..<(3+size)]) == reference(body))
+    for v6 in [false, true] {
+        let src = Array(UInt8(1)...UInt8(v6 ? 16 : 4))
+        let dst = Array(src.reversed())
+        let len = [UInt8(size >> 8), UInt8(size & 255)]
+        for proto: UInt8 in (v6 ? [6,17,58] : [6,17]) {
+            let trailer: [UInt8] = v6 ? [0,0] + len + [0,0,0,proto] : [0,proto] + len
+            let expected = reference(src + dst + trailer + body)
+            let checksum: ([UInt8], [UInt8], [UInt8]) -> UInt16
+            switch proto {
+            case 6: checksum = v6 ? tcpChecksum6 : tcpChecksum4
+            case 17: checksum = v6 ? udpChecksum6 : udpChecksum4
+            default: checksum = icmpv6Checksum6
+            }
+            precondition(checksum(src, dst, body) == (expected == 0 ? 65535 : expected))
+            let zero = [UInt8](repeating: 0, count: src.count)
+            precondition(checksum(zero, zero, [255, 253 - proto]) == 65535)
+        }
+    }
+}
+print("Passed checksum equivalence, odd offsets and zero substitution.")
+
+for size in [8,16,36,43,44] {
+    let engine = NatEngine(link: PongLink(extended: false))
+    var b = [UInt8](repeating: 0, count: 44)
+    put32(6, &b, 24)
+    put32(2, &b, 36)
+    put32(4, &b, 40)
+    engine.receive(Frame(type: SpefiProto.pong, id: 0, payload: Array(b.prefix(size))))
+    let fields = engine.takeTelemetryInterval().phoneFields
+    precondition(fields?["udpDrop"] == (size >= 36 ? 6 : nil))
+    precondition(fields?["udpRtDrop"] == (size >= 44 ? 2 : nil))
+    precondition(fields?["udpTxDrop"] == (size >= 44 ? 4 : nil))
+    precondition(engine.takeTelemetryInterval().phoneFields == nil)
+}
+final class UdpLink: RelayLink {
+    var opens: [UInt32] = []
+    func hello() throws {}
+    func close() {}
+    func waitReadable(ms: Int32) -> Bool { false }
+    func recv() throws -> Frame { fatalError() }
+    func send(type: UInt8, id: UInt32, payload: [UInt8]) throws {
+        if type == SpefiProto.udpOpen { opens.append(id) }
+    }
+}
+for port: UInt16 in [53, 443] {
+    let link = UdpLink()
+    var clock = Date()
+    let engine = NatEngine(link: link, udpClock: { clock })
+    var packet = [UInt8](repeating: 0, count: 29)
+    packet[0] = 0x45
+    packet[9] = 17
+    packet[16] = 1
+    put16(29, &packet, 2)
+    put16(8888, &packet, 20)
+    put16(port, &packet, 22)
+    put16(9, &packet, 24)
+    engine.ingest(ip: packet)
+    let delay: Double = port == 53 ? 9 : 60
+    let limit: Double = port == 53 ? 10 : 120
+    clock.addTimeInterval(delay)
+    engine.ingest(ip: packet)
+    clock.addTimeInterval(delay)
+    var replies = 0
+    engine.onOutgoingPacket = { _, _ in replies += 1 }
+    engine.receive(Frame(type: SpefiProto.udpData, id: 1, payload: [42]))
+    clock.addTimeInterval(limit - 0.1)
+    engine.sweepFlows()
+    precondition(replies == 1 && engine.flowCount == 1 && link.opens == [1])
+    clock.addTimeInterval(0.2)
+    engine.ingest(ip: packet)
+    engine.receive(Frame(type: SpefiProto.udpClose, id: 1, payload: []))
+    precondition(link.opens == [1,2] && engine.flowCount == 1)
+    clock.addTimeInterval(limit)
+    engine.sweepFlows()
+    precondition(engine.flowCount == 0)
+}
+print("Passed legacy and split PONG, DNS retry, delayed replies, re-open and late close.")
