@@ -86,12 +86,9 @@ class MainActivity : AppCompatActivity() {
         val reduce_motion = activity.findViewById<CheckBox>(R.id.reduce_motion)
         val adb_fallback = activity.findViewById<CheckBox>(R.id.adb_fallback)
         val adb_hint = activity.findViewById<TextView>(R.id.adb_hint)
-        val bg_card = activity.findViewById<View>(R.id.bg_card)
-        val bg_subtitle = activity.findViewById<TextView>(R.id.bg_subtitle)
         val bg_switch = activity.findViewById<MaterialSwitch>(R.id.bg_switch)
         val engineer_detail = activity.findViewById<TextView>(R.id.engineer_detail)
         val metrics = activity.findViewById<TextView>(R.id.metrics)
-        val background_button = activity.findViewById<TextView>(R.id.background_button)
         val toggle = activity.findViewById<View>(R.id.toggle)
         val toggle_text = activity.findViewById<TextView>(R.id.toggle_text)
         val rim = activity.findViewById<LightSweep>(R.id.rim)
@@ -193,11 +190,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 31) {
+            splashScreen.setOnExitAnimationListener {
+                it.remove()
+                startPreparedIntro()
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         inflateScreen(prefs.getBoolean("dark", resources.configuration.isNight()))
         startup = savedInstanceState == null && !launched
         launched = true
-        runIntroOverlay(startup)
+        prepareIntroOverlay(startup)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -229,7 +232,6 @@ class MainActivity : AppCompatActivity() {
         for (button in pressTargets()) attachSpringPress(button)
         views.toggle.setOnClickListener { toggle() }
         views.update_button.backgroundTintList = null
-        views.background_button.backgroundTintList = null
         views.update_button.setOnClickListener { feedback.touch(it, R.raw.fx_press); installUpdate() }
         views.sounds.isChecked = prefs.getBoolean("sounds", true)
         views.haptics.isChecked = prefs.getBoolean("haptics", true)
@@ -280,18 +282,8 @@ class MainActivity : AppCompatActivity() {
             if (motion) views.chevron.animate().rotation(angle).setDuration(200).start()
             else views.chevron.rotation = angle
         }
-        views.background_button.setOnClickListener { openBackgroundSettings(!isBackgroundAllowed()) }
-        val bgSwitch = views.bg_switch
-        bgSwitch.setOnCheckedChangeListener { _, wantAllowed ->
-            if (updatingBgSwitch) return@setOnCheckedChangeListener
-            val realAllowed = isBackgroundAllowed()
-            updatingBgSwitch = true
-            bgSwitch.isChecked = realAllowed
-            updatingBgSwitch = false
-            openBackgroundSettings(wantAllowed)
-        }
-        views.bg_card.setOnClickListener {
-            openBackgroundSettings(!isBackgroundAllowed())
+        views.bg_switch.setOnCheckedChangeListener { _, wantAllowed ->
+            if (!updatingBgSwitch) openBackgroundSettings(wantAllowed)
         }
         syncBackgroundSwitch()
     }
@@ -343,14 +335,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun runIntroOverlay(cold: Boolean) {
+    private fun startPreparedIntro() {
+        val animation = intro ?: return
+        if (!views.intro_overlay.isVisible || animation.isStarted) return
+        views.shimmer.running = true
+        views.intro_light.running = true
+        animation.start()
+    }
+
+    private fun prepareIntroOverlay(cold: Boolean) {
         if (!cold || prefs.getBoolean("reduce_motion", false) || !ValueAnimator.areAnimatorsEnabled() ||
             Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) return
         views.intro_overlay.isVisible = true
         views.intro_orange.translationX = -dp(44).toFloat()
         views.intro_blue.translationX = dp(44).toFloat()
-        views.shimmer.running = true
-        views.intro_light.running = true
         val base = color(R.color.canvas)
         val tint = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
             intArrayOf(Color.argb(35,238,143,16),0,Color.argb(40,62,180,247)))
@@ -384,8 +382,8 @@ class MainActivity : AppCompatActivity() {
                     if (Build.VERSION.SDK_INT >= 31) views.body.setRenderEffect(null)
                 }
             })
-            start()
         }
+        if (Build.VERSION.SDK_INT < 31) startPreparedIntro()
     }
 
     override fun onResume() {
@@ -396,6 +394,10 @@ class MainActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            // Some launch paths have no system splash to dismiss.
+            if (views.intro_overlay.isVisible && intro?.isStarted == false) {
+                views.root.postOnAnimation { if (foreground) startPreparedIntro() }
+            }
             syncBackgroundSwitch()
             if (checkingUpdates) renderUpdate()
         }
@@ -538,8 +540,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun pressTargets() = listOf(views.toggle, views.update_button, views.bg_card, views.debug_toggle, views.theme_switch, views.expand,
-        views.background_button, views.bg_switch, views.adb_fallback,
+    private fun pressTargets() = listOf(views.toggle, views.update_button, views.debug_toggle, views.theme_switch, views.expand,
+        views.bg_switch, views.adb_fallback,
         views.sounds, views.haptics, views.reduce_motion)
 
     // Observe only. The native view keeps click, keyboard and accessibility handling.
@@ -654,45 +656,22 @@ class MainActivity : AppCompatActivity() {
         return ignoringDoze to restricted
     }
 
-    private fun isBackgroundAllowed(): Boolean {
-        val (ignoringDoze, restricted) = backgroundState()
-        return ignoringDoze && !restricted
-    }
-
     private fun syncBackgroundSwitch() {
         val (ignoringDoze, restricted) = backgroundState()
         val allowed = ignoringDoze && !restricted
-        val bgSwitch = views.bg_switch
-        val bgSub = views.bg_subtitle
-        if (backgroundAllowed != allowed) {
-            previousSnapshot = null
-            if (motion && views.background_button.isLaidOut) {
-                views.background_button.alpha = 0.5f
-                views.background_button.animate().alpha(1f).setDuration(220).start()
-            }
-        }
+        if (backgroundAllowed != allowed) previousSnapshot = null
         backgroundAllowed = allowed
-        views.background_button.apply {
-            setText(if (allowed) R.string.battery_disable else R.string.battery_shortcut)
-            setTextColor(color(if (allowed) R.color.ink_secondary else R.color.update_ink))
-            background = if (allowed) pill(color(R.color.surface), color(R.color.hairline), 14)
-                else pill(color(R.color.update_fill), color(R.color.update_border), 14)
-        }
-        if (bgSwitch.isChecked != allowed) {
+        if (views.bg_switch.isChecked != allowed) {
+            // Only the system can change this setting. Never reopen Settings on resume.
             updatingBgSwitch = true
-            bgSwitch.isChecked = allowed
+            views.bg_switch.isChecked = allowed
             updatingBgSwitch = false
-        }
-        bgSub.text = when {
-            allowed -> "On · unrestricted in Android battery settings"
-            restricted -> "Off · tap to enable Battery usage → Allow background activity"
-            isOplusDevice() -> "Off · tap to open Battery usage → Allow background activity"
-            else -> "Off · tap to allow unrestricted background running"
+            if (!motion) views.bg_switch.jumpDrawablesToCurrentState()
         }
     }
 
     private fun openBackgroundSettings(wantAllowed: Boolean) {
-        feedback.touch(views.background_button, R.raw.fx_tap)
+        feedback.touch(views.bg_switch, R.raw.fx_tap)
         val (ignoringDoze, restricted) = backgroundState()
         val openAppInfo: (String) -> Unit = { hint ->
             Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
@@ -703,7 +682,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 startActivity(intent)
             } catch (_: Exception) {
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: Exception) {
+                    syncBackgroundSwitch()
+                    Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
+                }
             }
         }
 

@@ -285,8 +285,6 @@ intSource.resume()
 Thread(block: controlLoop).start()
 
 var recovery = AoaRecovery()
-var crispHello = !useAdb
-var retryManualReset = resetOnStart && !useAdb
 logTun("spefi-tun started (useAdb=\(useAdb), resetOnStart=\(resetOnStart))")
 try? "\(getpid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
 chmod(pidPath, 0o644)
@@ -321,14 +319,12 @@ while stopFlag == 0 {
     } else {
         if resetOnStart {
             resetOnStart = false
-            crispHello = false
             recovery.requestReset()
             logTun("manual USB reset requested")
         }
         while stopFlag == 0 && link == nil {
             let nowUptime = ProcessInfo.processInfo.systemUptime
             if recovery.canReset(now: nowUptime) {
-                crispHello = false
                 detail = "resetting USB accessory pipe"
                 writeStatus()
                 if stopFlag != 0 { break }
@@ -353,12 +349,8 @@ while stopFlag == 0 {
                     if !isGracefulStopping() { connected.close() }
                     break
                 }
-                let quick = crispHello
-                let afterManualReset = retryManualReset
-                retryManualReset = false
                 do {
-                    try connected.hello(ackTimeout: quick ? 1.4 : (afterManualReset ? 3 : 12))
-                    crispHello = false
+                    try connected.hello()
                     link = connected
                 } catch {
                     connected.close()
@@ -366,14 +358,15 @@ while stopFlag == 0 {
                     if activeLink === connected { activeLink = nil }
                     linkLock.unlock()
                     if stopFlag != 0 { break }
-                    crispHello = false
-                    let delay = recovery.failedHandshake(quick: quick || afterManualReset)
+                    let delay: TimeInterval
                     if let helloErr = error as? AoaHelloError {
+                        delay = recovery.failedHello(helloErr, now: ProcessInfo.processInfo.systemUptime)
                         detail = helloErr.userDetail
                     } else {
+                        delay = recovery.failedHandshake()
                         detail = "USB handshake failed. Retrying…"
                     }
-                    logTun("hello failed\(afterManualReset ? " after manual reset" : ""): \(error)")
+                    logTun("hello failed: \(error)")
                     writeStatus()
                     Thread.sleep(forTimeInterval: delay)
                 }

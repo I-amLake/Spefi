@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Spefi.Base" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.Spefi.Common" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/cta_fill</item>
         <item name="colorOnPrimary">@color/cta_ink</item>
         <item name="colorSurface">@color/surface</item>
@@ -13,6 +13,7 @@
         <item name="android:windowLightStatusBar">@bool/light_bars</item>
     </style>
 
+    <style name="Theme.Spefi.Base" parent="Theme.Spefi.Common" />
     <style name="Theme.Spefi" parent="Theme.Spefi.Base" />
 
     <style name="Theme.Spefi.Trampoline" parent="@android:style/Theme.Translucent.NoTitleBar">

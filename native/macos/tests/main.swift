@@ -10,7 +10,19 @@ func spefi_aoa_connect(_ dev: inout OpaquePointer?, _ err: UnsafeMutablePointer<
     return 0
 }
 func spefi_aoa_close(_ dev: OpaquePointer) {}
-func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: Int32, _ ms: Int32) -> Int32 { 0 }
+var helloTimes = [TimeInterval]()
+var ackOnHello: Int?
+func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: Int32, _ ms: Int32) -> Int32 {
+    guard !helloTimes.isEmpty else { return 0 }
+    if helloTimes.count == ackOnHello {
+        let ack = encodeFrame(type: SpefiProto.helloAck, id: 0, payload: [0, 1])
+        precondition(ack.count <= n)
+        ack.withUnsafeBytes { buf.copyMemory(from: $0.baseAddress!, byteCount: ack.count) }
+        return Int32(ack.count)
+    }
+    Thread.sleep(forTimeInterval: Double(ms) / 1000)
+    return 0
+}
 var injectedKr: Int32 = 0
 func spefi_aoa_last_kr(_ dev: OpaquePointer) -> Int32 { injectedKr }
 func spefi_aoa_write(_ dev: OpaquePointer, _ buf: UnsafeRawPointer, _ n: Int32, _ ms: Int32) -> Int32 {
@@ -22,7 +34,10 @@ func spefi_aoa_write(_ dev: OpaquePointer, _ buf: UnsafeRawPointer, _ n: Int32, 
         return n
     }
     bytes = Array(UnsafeRawBufferPointer(start: buf, count: Int(n)))
-    while let frame = try! takeFrame(from: &bytes) { written.append(frame.type) }
+    while let frame = try! takeFrame(from: &bytes) {
+        if frame.type == SpefiProto.hello { helloTimes.append(ProcessInfo.processInfo.systemUptime) }
+        written.append(frame.type)
+    }
     sent.signal()
     return n
 }
@@ -128,18 +143,59 @@ recovery.requestReset()
 precondition(recovery.canReset(now: 90))
 print("Passed USB scan backoff, no-op reset handling, and reset cooldown.")
 
-// Reproduce the reported USB transaction timeout without a physical phone.
-injectedKr = Int32(bitPattern: 0xe0004051)
-let timedOut = try AoaLink.connect()
-do {
-    try timedOut.hello(ackTimeout: 1)
-    preconditionFailure("A failed HELLO write cannot establish a session")
-} catch AoaHelloError.writeTimeout(let kr) {
-    precondition(kr == 0xe0004051)
+// A failed USB write must bypass the Android opening grace period.
+for code: UInt32 in [0xe0004051, 0xe00002d6] {
+    injectedKr = Int32(bitPattern: code)
+    let timedOut = try AoaLink.connect()
+    var policy = AoaRecovery()
+    do {
+        try timedOut.hello()
+        preconditionFailure("A failed HELLO write cannot establish a session")
+    } catch let error as AoaHelloError {
+        guard case .writeTimeout(let kr) = error, kr == code else { preconditionFailure("Wrong write error") }
+        let delay = policy.failedHello(error, now: 1)
+        precondition(delay <= 0.6 && policy.canReset(now: 1))
+        policy.recordReset(now: 1, attempted: true)
+        _ = policy.failedHello(error, now: 2)
+        precondition(!policy.canReset(now: 8.99) && policy.canReset(now: 9))
+    }
+    timedOut.close()
 }
-timedOut.close()
 injectedKr = 0
-print("Passed simulated USB HELLO write timeout.")
+
+// Android answers the third HELLO on the very same accessory pipe.
+let opening = try AoaLink.connect()
+ackOnHello = 3
+try opening.hello()
+precondition(helloTimes.count == 3)
+for i in 1..<helloTimes.count {
+    let spacing = helloTimes[i] - helloTimes[i-1]
+    precondition(spacing >= 0.34 && spacing < 0.9)
+}
+print("Passed delayed USB ACK on third HELLO after \(helloTimes[2] - helloTimes[0]) seconds.")
+opening.close()
+ackOnHello = nil
+helloTimes.removeAll()
+let silent = try AoaLink.connect()
+let began = ProcessInfo.processInfo.systemUptime
+do {
+    try silent.hello()
+    preconditionFailure("A silent pipe cannot link")
+} catch AoaHelloError.noAck {
+    let elapsed = ProcessInfo.processInfo.systemUptime - began
+    precondition(elapsed >= 2.49 && elapsed < 4 && helloTimes.count >= 5)
+    var policy = AoaRecovery()
+    let delay = policy.failedHello(.noAck, now: 10)
+    precondition(delay == 0 && policy.canReset(now: 10))
+    policy.recordReset(now: 10, attempted: true)
+    _ = policy.failedHello(.noAck, now: 12.5)
+    precondition(!policy.canReset(now: 12.5))
+    policy.connected()
+    precondition(!policy.canReset(now: 19))
+    print("Passed USB write failures and clean no-ACK recovery after \(elapsed) seconds.")
+}
+silent.close()
+helloTimes.removeAll()
 
 // Independent contiguous reference using the original wire pseudo-headers.
 func reference(_ bytes: [UInt8]) -> UInt16 {

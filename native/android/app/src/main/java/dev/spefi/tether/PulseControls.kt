@@ -11,7 +11,7 @@ import kotlin.math.*
 class UpdateButton(context: Context, attrs: AttributeSet?) : androidx.appcompat.widget.AppCompatButton(context, attrs) {
     private val stripe = Paint(Paint.ANTI_ALIAS_FLAG)
     private val transform = Matrix()
-    private val radius = 24f * resources.displayMetrics.density
+    private val radius = 18f * resources.displayMetrics.density
     private val sweep = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 480
         addUpdateListener { invalidate() }
@@ -29,7 +29,8 @@ class UpdateButton(context: Context, attrs: AttributeSet?) : androidx.appcompat.
         if (!sweep.isRunning) return
         transform.setTranslate(width * (1.32f*sweep.animatedFraction - 0.32f), 0f)
         stripe.shader?.setLocalMatrix(transform)
-        canvas.drawRoundRect(0f,0f,width.toFloat(),height.toFloat(),radius,radius,stripe)
+        val inset = 6f * resources.displayMetrics.density
+        canvas.drawRoundRect(0f,inset,width.toFloat(),height-inset,radius,radius,stripe)
     }
 }
 

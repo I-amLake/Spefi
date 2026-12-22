@@ -99,7 +99,7 @@ final class AoaLink: RelayLink {
     }
 
     func hello() throws {
-        try hello(ackTimeout: 12)
+        try hello(ackTimeout: AoaRecovery.helloAckWindow)
     }
 
     func hello(ackTimeout: TimeInterval) throws {
@@ -109,7 +109,7 @@ final class AoaLink: RelayLink {
         ]
         let clock = ProcessInfo.processInfo
         let deadline = clock.systemUptime + ackTimeout
-        let resendEvery = min(2.0, ackTimeout)
+        let resendEvery = min(0.35, ackTimeout)
         var nextHello = clock.systemUptime
         while clock.systemUptime < deadline {
             let now = clock.systemUptime
@@ -131,7 +131,7 @@ final class AoaLink: RelayLink {
             }
             let remainMs = (min(deadline, nextHello) - clock.systemUptime) * 1000
             if remainMs < 1 { continue }
-            let slice = Int32(min(400, remainMs))
+            let slice = Int32(min(400, ceil(remainMs)))
             do {
                 if let reply = try pull(timeoutMs: slice) {
                     if reply.type == SpefiProto.helloAck {

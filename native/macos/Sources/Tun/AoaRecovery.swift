@@ -3,6 +3,7 @@ import Foundation
 /// Separates absent-device USB scans from accessory handshake failures and
 /// rate-limits USBDeviceReEnumerate so Android has time to open /dev/usb_accessory.
 struct AoaRecovery {
+    static let helloAckWindow: TimeInterval = 2.5
     static let resetCooldownSeconds: TimeInterval = 8.0
 
     private var handshakeFailures = 0
@@ -33,6 +34,14 @@ struct AoaRecovery {
     mutating func failedScan() -> TimeInterval {
         scanFailures = min(4, scanFailures + 1)
         return min(3.0, 0.8 * Double(scanFailures))
+    }
+
+    /// A clean timeout has already spent the full retry window on the same pipe.
+    /// A failed write never needs that grace period. Both respect reset cooldown.
+    mutating func failedHello(_ error: AoaHelloError, now: TimeInterval) -> TimeInterval {
+        let retryDelay = failedHandshake(quick: true)
+        if case .noAck = error, canReset(now: now) { return 0 }
+        return retryDelay
     }
 
     mutating func failedHandshake(quick: Bool = false) -> TimeInterval {

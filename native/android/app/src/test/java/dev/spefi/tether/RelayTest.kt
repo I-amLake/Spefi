@@ -13,6 +13,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RelayTest {
+    @Test fun pollOnlyWhileWaitingForAnAccessory() {
+        assertFalse(shouldPollAccessory(false, false, false, false))
+        assertTrue(shouldPollAccessory(true, false, false, false))
+        assertFalse(shouldPollAccessory(true, false, false, true)) // open, awaiting HELLO
+        assertFalse(shouldPollAccessory(true, false, true, true))
+        assertFalse(shouldPollAccessory(true, false, true, false)) // ADB session
+        assertFalse(shouldPollAccessory(true, true, false, false)) // remote stop
+    }
+
     @Test fun fullCapacityAfterShortDatagram() {
         val local = InetAddress.getLoopbackAddress()
         DatagramSocket(0, local).use { rx ->

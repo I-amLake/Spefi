@@ -25,6 +25,9 @@ import android.util.Log
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
+internal fun shouldPollAccessory(started: Boolean, stopping: Boolean, linked: Boolean, pipeOpen: Boolean) =
+    started && !stopping && !linked && !pipeOpen
+
 class TetherService : Service() {
     data class Snapshot(
         val running: Boolean = false,
@@ -70,15 +73,21 @@ class TetherService : Service() {
     private var lastUsbTx: Long = 0
     private var lastMeterNs: Long = 0
 
-    private val accessoryWatchdog = object : Runnable {
-        override fun run() {
-            if (!started || remoteStopping) return
-            val idle = synchronized(usbGate) {
-                accessoryPfd == null
-            }
-            if (idle) claimAttached()
-            main.postDelayed(this, 1500)
+    // All scheduling and descriptor changes run on the main looper. A reader
+    // owns an open pipe until its close callback, even before the first HELLO.
+    private fun waitingForAccessory() =
+        shouldPollAccessory(started, remoteStopping, snapshot.macConnected, accessoryPfd != null)
+
+    private val accessoryWatchdog = Runnable {
+        if (waitingForAccessory()) {
+            claimAttached()
+            syncAccessoryWatchdog()
         }
+    }
+
+    private fun syncAccessoryWatchdog() {
+        main.removeCallbacks(accessoryWatchdog)
+        if (waitingForAccessory()) main.postDelayed(accessoryWatchdog, 350L)
     }
 
     private val renewWakeLock = object : Runnable {
@@ -174,8 +183,7 @@ class TetherService : Service() {
         main.removeCallbacks(pending)
         // A new start supersedes an explicit stop. Never reuse the retiring reader.
         closeAccessory(detail = "Waiting for the USB accessory")
-        main.removeCallbacks(accessoryWatchdog)
-        main.postDelayed(accessoryWatchdog, 1500)
+        syncAccessoryWatchdog()
         main.removeCallbacks(metricsTicker)
         main.postDelayed(metricsTicker, 5000)
     }
@@ -213,8 +221,7 @@ class TetherService : Service() {
         lastCellRx = 0
         lastUsbTx = 0
         lastMeterNs = System.nanoTime()
-        main.removeCallbacks(accessoryWatchdog)
-        main.postDelayed(accessoryWatchdog, 1500)
+        syncAccessoryWatchdog()
         main.removeCallbacks(metricsTicker)
         main.postDelayed(metricsTicker, 5000)
         Log.i(
@@ -307,6 +314,7 @@ class TetherService : Service() {
                 } else {
                     val gen = serviceGeneration
                     accessoryPfd = pfd
+                    main.removeCallbacks(accessoryWatchdog)
                     accessoryOpenedAtMs = SystemClock.elapsedRealtime()
                     val session = RelayServer(
                         cellular = binder,
@@ -359,7 +367,7 @@ class TetherService : Service() {
                 }
             }
         }
-        if (detailMsg != null) {
+        if (detailMsg != null && detailMsg != snapshot.detail) {
             publish { it.copy(detail = detailMsg!!) }
         }
     }
@@ -393,6 +401,7 @@ class TetherService : Service() {
                 it.copy(macConnected = false, flows = 0, sentPct = 0, sentMbps = 0.0, detail = detail)
             }
         }
+        syncAccessoryWatchdog()
         return thread
     }
 
@@ -493,6 +502,7 @@ class TetherService : Service() {
     private fun publish(notify: Boolean = true, transform: (Snapshot) -> Snapshot) {
         val next: Snapshot
         val changedDetail: Boolean
+        val linkChanged: Boolean
         synchronized(gate) {
             val prevDetail = snapshot.detail
             val base = transform(snapshot)
@@ -505,8 +515,10 @@ class TetherService : Service() {
                 },
             )
             changedDetail = next.detail != prevDetail
+            linkChanged = next.macConnected != snapshot.macConnected
             snapshot = next
         }
+        if (linkChanged) syncAccessoryWatchdog()
         if (notify && changedDetail) {
             main.post {
                 if (started && snapshot.detail == next.detail) promoteToForeground(next.detail)
