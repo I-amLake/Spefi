@@ -416,7 +416,7 @@ export function UpdateLog() {
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="stamp">Update Log</p>
           <span className="rounded-full border px-2 py-0.5 font-mono text-[10px] tracking-wider text-dim" style={{ borderColor: "var(--border-default)" }}>
-            v{selected?.version ?? "2.4"}{selected?.version === RELEASES[0].version ? " · Latest" : ""}
+            v{selected?.version ?? RELEASES[0].version}{selected?.version === RELEASES[0].version ? " · Latest" : ""}
           </span>
         </div>
         <motion.span animate={{ rotate: open ? 180 : 0 }} transition={{ type: "spring", stiffness: 400, damping: 28 }} className="text-dim">
@@ -503,7 +503,9 @@ export function VersionArchive() {
   return (
     <section id="archive" className="mt-16">
       <p className="stamp">Archive</p>
-      <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">Every release, from 3.06 back to 1.0.</h2>
+      <h2 className="display mt-3 text-3xl text-ink sm:text-4xl">
+        Every release, from {RELEASES[0].version} back to {RELEASES[RELEASES.length - 1].version}.
+      </h2>
       <p className="mt-4 max-w-3xl text-sm leading-relaxed text-steel sm:text-base">
         The cause, the behavior, and which side of the cable changed. Search a version, a file, or a symptom.
       </p>
