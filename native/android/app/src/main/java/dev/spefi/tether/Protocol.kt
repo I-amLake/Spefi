@@ -10,6 +10,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -94,6 +95,34 @@ object Protocol {
     }
 }
 
+// Session totals stay local. Only the successful payload count uses the existing PONG field.
+data class DeliveryMetrics(
+    val cellRxBytes: Long = 0,
+    val usbEnqueuedBytes: Long = 0,
+    val usbWrittenBytes: Long = 0,
+    val usbEvictedBytes: Long = 0,
+    val udpTxEnqueued: Long = 0,
+    val udpRtQueuePeak: Int = 0,
+    val udpTxQueuePeak: Int = 0,
+    val udpRtWaitMaxMs: Int = 0,
+    val udpTxWaitMaxMs: Int = 0,
+)
+
+internal class DeliveryCounters {
+    val cell = AtomicLong()
+    val enqueued = AtomicLong()
+    val written = AtomicLong()
+    val evicted = AtomicLong()
+    val txCount = AtomicLong()
+    val rtPeak = AtomicInteger()
+    val txPeak = AtomicInteger()
+    val rtWait = AtomicInteger()
+    val txWait = AtomicInteger()
+
+    fun snapshot() = DeliveryMetrics(cell.get(), enqueued.get(), written.get(), evicted.get(),
+        txCount.get(), rtPeak.get(), txPeak.get(), rtWait.get(), txWait.get())
+}
+
 /**
  * 4-tier Priority + Deficit Round-Robin (DRR) frame scheduler over the single
  * AOA/ADB output stream:
@@ -140,6 +169,34 @@ class FrameWriter(
     private var priorityBytes = 0
     private var closed = false
 
+    @Volatile internal var delivery = DeliveryCounters()
+        private set
+
+    fun beginSession() = lock.withLock {
+        // Keep the counters of any in-flight write attached to the previous HELLO.
+        clearQueues()
+        takeTelemetry()
+        delivery = DeliveryCounters()
+    }
+
+    internal fun noteTxQueued(depth: Int) {
+        delivery.txCount.incrementAndGet()
+        updateMax(delivery.txPeak, depth)
+    }
+
+    internal fun noteTxWait(ns: Long) {
+        updateMax(delivery.txWait, (ns / 1_000_000).toInt())
+    }
+
+    private fun payloadBytes(frame: ByteArray): Int = when (frame[4].toInt()) {
+        Protocol.TCP_DATA, Protocol.UDP_DATA -> frame.size - 9
+        else -> 0
+    }
+
+    private fun discard(flow: FlowQueue) {
+        for (pending in flow.frames) delivery.evicted.addAndGet(payloadBytes(pending.bytes).toLong())
+    }
+
     private val udpRtFrames = AtomicInteger(0)
     private val udpBulkFrames = AtomicInteger(0)
     private val udpRtDropped = AtomicInteger(0)
@@ -173,28 +230,33 @@ class FrameWriter(
         udpTxDropped.incrementAndGet()
     }
 
-    fun sendRealtimeUdp(id: Int, payload: ByteArray) {
+    internal fun sendRealtimeUdp(id: Int, payload: ByteArray, session: DeliveryCounters = delivery) {
         val frame = encode(Protocol.UDP_DATA, id, payload)
         val nowNs = System.nanoTime()
         lock.withLock {
             if (closed) throw IOException("Frame writer closed")
+            if (session !== delivery) return
             val flow = realtimeFlows.getOrPut(id) { FlowQueue(id) }
             while (flow.frames.size >= MAX_REALTIME_UDP_FRAMES ||
                 (flow.queuedBytes + frame.size > MAX_REALTIME_UDP_BYTES && flow.frames.isNotEmpty())
             ) {
                 val evicted = flow.frames.removeFirst()
                 flow.queuedBytes -= evicted.bytes.size
+                delivery.evicted.addAndGet(payloadBytes(evicted.bytes).toLong())
                 udpRtDropped.incrementAndGet()
             }
             flow.frames.addLast(Pending(frame, priority = true, enqueuedNs = nowNs))
             flow.queuedBytes += frame.size
+            delivery.enqueued.addAndGet(payload.size.toLong())
+            updateMax(delivery.rtPeak, flow.frames.size)
             if (flow.frames.size == 1) realtime.addLast(flow)
             udpRtFrames.incrementAndGet()
             notEmpty.signal()
         }
     }
 
-    fun send(type: Int, id: Int, payload: ByteArray = ByteArray(0), highPriority: Boolean = false) {
+    internal fun send(type: Int, id: Int, payload: ByteArray = ByteArray(0),
+                      highPriority: Boolean = false, session: DeliveryCounters = delivery) {
         val frame = encode(type, id, payload)
         val ordered = type == Protocol.TCP_DATA || type == Protocol.UDP_DATA ||
             (type == Protocol.TCP_CLOSE && payload.firstOrNull() != 1.toByte())
@@ -204,6 +266,7 @@ class FrameWriter(
         try {
             lock.withLock {
                 if (closed) throw IOException("Frame writer closed")
+                if (session !== delivery) return
                 if (ordered) {
                     enqueueOrdered(id, Pending(frame, highPriority, System.nanoTime()))
                 } else if (type == Protocol.DISCONNECT_ACK) {
@@ -241,6 +304,7 @@ class FrameWriter(
             val flow = flows.getOrPut(id) { FlowQueue(id) }
             if (flow.queuedBytes + frame.bytes.size <= MAX_FLOW_QUEUE_BYTES) {
                 flow.frames.addLast(frame)
+                delivery.enqueued.addAndGet(payloadBytes(frame.bytes).toLong())
                 flow.queuedBytes += frame.bytes.size
                 if (flow.frames.size == 1) schedule(flow)
                 return
@@ -264,10 +328,12 @@ class FrameWriter(
     fun dropFlow(id: Int) {
         lock.withLock {
             realtimeFlows.remove(id)?.let { rt ->
+                discard(rt)
                 rt.dropped = true
                 realtime.remove(rt)
             }
             val flow = flows.remove(id) ?: return
+            discard(flow)
             flow.dropped = true
             interactive.remove(flow)
             bulk.remove(flow)
@@ -275,17 +341,27 @@ class FrameWriter(
         }
     }
 
+    private fun clearQueues() {
+        realtimeFlows.values.forEach(::discard)
+        flows.values.forEach {
+            it.dropped = true
+            discard(it)
+        }
+        controls.clear()
+        realtimeFlows.clear()
+        realtime.clear()
+        flows.clear()
+        interactive.clear()
+        bulk.clear()
+        priorityBytes = 0
+        spaceAvailable.signalAll()
+    }
+
     fun close() {
         lock.withLock {
             closed = true
-            controls.clear()
-            realtimeFlows.clear()
-            realtime.clear()
-            flows.clear()
-            interactive.clear()
-            bulk.clear()
+            clearQueues()
             notEmpty.signalAll()
-            spaceAvailable.signalAll()
         }
     }
 
@@ -303,10 +379,14 @@ class FrameWriter(
             while (true) {
                 var directFrame: ByteArray? = null
                 var batchLen = 0
+                var payloadLen: Int
+                val counters: DeliveryCounters
                 var sawDisconnectAck = false
 
                 lock.withLock {
                     val first = nextFrameBlocking() ?: return
+                    counters = delivery
+                    payloadLen = payloadBytes(first)
                     if (first[4] == Protocol.DISCONNECT_ACK.toByte()) sawDisconnectAck = true
                     if (first.size > MAX_COALESCE_BYTES) {
                         directFrame = first
@@ -317,6 +397,7 @@ class FrameWriter(
                             val nextSize = peekNextSize() ?: break
                             if (batchLen + nextSize > MAX_COALESCE_BYTES) break
                             val next = pollNextReady() ?: break
+                            payloadLen += payloadBytes(next)
                             if (next[4] == Protocol.DISCONNECT_ACK.toByte()) sawDisconnectAck = true
                             next.copyInto(batch, destinationOffset = batchLen)
                             batchLen += next.size
@@ -331,6 +412,7 @@ class FrameWriter(
                     out.write(batch, 0, batchLen)
                 }
                 out.flush()
+                if (payloadLen > 0) counters.written.addAndGet(payloadLen.toLong())
                 val writeMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(0)
                 updateMax(usbWriteMaxMs, writeMs)
                 if (sawDisconnectAck) disconnectWritten.countDown()
@@ -365,6 +447,7 @@ class FrameWriter(
             rt.queuedBytes -= pending.bytes.size
             if (rt.frames.isEmpty()) realtimeFlows.remove(rt.id) else realtime.addLast(rt)
             val waitMs = ((System.nanoTime() - pending.enqueuedNs) / 1_000_000L).toInt().coerceAtLeast(0)
+            updateMax(delivery.rtWait, waitMs)
             updateMax(writerWaitMaxMs, waitMs)
             return pending.bytes
         }

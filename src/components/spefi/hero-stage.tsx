@@ -91,6 +91,8 @@ export function HeroStage() {
   const [plugged, setPlugged] = useState(false);
   const compact = useCompactChapters();
   const busRef = useRef<HTMLCanvasElement>(null);
+  const refreshBus = useRef<(() => void) | null>(null);
+  const refreshSpark = useRef<(() => void) | null>(null);
   const sparkRef = useRef<HTMLCanvasElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef({ plugged: false, mbps: 0, density: 0 });
@@ -124,6 +126,11 @@ export function HeroStage() {
     const canvas: HTMLCanvasElement = node;
     const ctx: CanvasRenderingContext2D = context;
     let raf = 0;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let visible = typeof IntersectionObserver === "undefined";
+    function schedule() {
+      if (!raf && visible && !document.hidden) raf = requestAnimationFrame(draw);
+    }
     let plug = 0;
     let vel = 0;
     let dragging = false;
@@ -138,8 +145,11 @@ export function HeroStage() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = parent.clientWidth;
       const h = parent.clientHeight;
-      canvas.width = Math.max(1, Math.floor(w * dpr));
-      canvas.height = Math.max(1, Math.floor(h * dpr));
+      const width = Math.max(1, Math.floor(w * dpr));
+      const height = Math.max(1, Math.floor(h * dpr));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      schedule();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
@@ -176,11 +186,13 @@ export function HeroStage() {
       const right = rect.width / deviceScale(rect.width) - 78;
       plug = Math.min(1, Math.max(0, (x - (left + 26)) / Math.max(40, right - left - 30)));
       vel = 0;
+      schedule();
     }
 
     function onUp() {
       if (!dragging) return;
       dragging = false;
+      schedule();
       const connected = plug > 0.62;
       if (connected && compact) {
         setProgress((current) => current === 0 ? 1 / (STAGES.length - 1) : current);
@@ -190,16 +202,22 @@ export function HeroStage() {
 
     function onCancel() {
       dragging = false;
+      schedule();
     }
 
     function draw() {
+      raf = 0;
+      if (!visible || document.hidden) return;
       const parent = canvas.parentElement;
       const width = parent?.clientWidth ?? 320;
       const scale = deviceScale(width);
       const w = width / scale;
       const h = parent?.clientHeight ?? 150;
       const want = stateRef.current.plugged ? 1 : 0;
-      if (!dragging) {
+      if (!dragging && motion.matches) {
+        plug = want;
+        vel = 0;
+      } else if (!dragging) {
         vel += (want - plug) * 0.16;
         vel *= 0.74;
         plug += vel;
@@ -317,7 +335,7 @@ export function HeroStage() {
       if (plug > 0.9) {
         for (let i = 0; i < count; i += 1) {
           const packet = packets[i];
-          packet.t += 0.004 + density * 0.012;
+          if (!motion.matches) packet.t += 0.004 + density * 0.012;
           if (packet.t > 1) packet.t -= 1;
           const x = cableStart + 4 + packet.t * Math.max(10, head - cableStart - 16);
           ctx.fillStyle = packet.amber ? colors.copperCore : colors.sapphireCore;
@@ -332,17 +350,33 @@ export function HeroStage() {
       ctx.fillText("ANDROID", phX - 2, phY - 10);
       ctx.fillText("MACBOOK", Math.min(mbX + 4, w - ctx.measureText("MACBOOK").width - 8), screenY - 10);
       ctx.restore();
-      raf = requestAnimationFrame(draw);
+      if (!motion.matches && (plug > 0.9 || (!dragging && (Math.abs(want - plug) > 0.001 || Math.abs(vel) > 0.001)))) {
+        schedule();
+      }
     }
 
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      schedule();
+    });
+    observer?.observe(canvas);
+    refreshBus.current = schedule;
+    motion.addListener(schedule);
+    window.addEventListener("spefi-theme", schedule);
+    document.addEventListener("visibilitychange", schedule);
     resize();
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     canvas.addEventListener("pointercancel", onCancel);
     window.addEventListener("resize", resize);
-    raf = requestAnimationFrame(draw);
     return () => {
+      visible = false;
+      refreshBus.current = null;
+      observer?.disconnect();
+      motion.removeListener(schedule);
+      window.removeEventListener("spefi-theme", schedule);
+      document.removeEventListener("visibilitychange", schedule);
       cancelAnimationFrame(raf);
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);
@@ -359,26 +393,20 @@ export function HeroStage() {
     if (!context) return;
     const canvas: HTMLCanvasElement = node;
     const ctx: CanvasRenderingContext2D = context;
-    const samples: number[] = Array.from({ length: 48 }, () => target);
-    let raf = 0;
-    let acc = 0;
-    let last = performance.now();
-    function draw(now: number) {
-      const dt = now - last;
-      last = now;
-      acc += dt;
-      if (acc > 180) {
-        acc = 0;
-        samples.shift();
-        const live = stateRef.current.mbps;
-        const wobble = live === 0 ? 0 : Math.sin(now / 280) * 6;
-        samples.push(Math.max(0, live + wobble));
-      }
+    const samples = Array<number>(48).fill(stateRef.current.mbps);
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let visible = typeof IntersectionObserver === "undefined";
+    let timer: number | undefined;
+    function draw() {
+      if (!visible || document.hidden) return;
+      if (motion.matches) samples.fill(stateRef.current.mbps);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = canvas.clientWidth || 160;
       const h = canvas.clientHeight || 42;
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+      const width = Math.floor(w * dpr);
+      const height = Math.floor(h * dpr);
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
       ctx.beginPath();
@@ -391,11 +419,51 @@ export function HeroStage() {
       ctx.strokeStyle = themeVars().sapphire;
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      raf = requestAnimationFrame(draw);
     }
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, [target]);
+    function sample() {
+      const live = stateRef.current.mbps;
+      const value = live === 0 ? 0 : Math.max(0, live + Math.sin(performance.now() / 280) * 6);
+      if (samples.every((v) => v === value)) return;
+      samples.shift();
+      samples.push(value);
+      draw();
+    }
+    function sync() {
+      window.clearInterval(timer);
+      if (!visible || document.hidden) return;
+      draw();
+      if (!motion.matches) timer = window.setInterval(sample, 180);
+    }
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      sync();
+    });
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(draw);
+    observer?.observe(canvas);
+    resize?.observe(canvas);
+    window.addEventListener("resize", draw);
+    window.addEventListener("spefi-theme", draw);
+    document.addEventListener("visibilitychange", sync);
+    motion.addListener(sync);
+    refreshSpark.current = () => { if (motion.matches) draw(); };
+    sync();
+    return () => {
+      visible = false;
+      refreshSpark.current = null;
+      window.clearInterval(timer);
+      observer?.disconnect();
+      resize?.disconnect();
+      window.removeEventListener("resize", draw);
+      window.removeEventListener("spefi-theme", draw);
+      document.removeEventListener("visibilitychange", sync);
+      motion.removeListener(sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    refreshSpark.current?.();
+    refreshBus.current?.();
+  }, [target, plugged]);
 
   useEffect(() => {
     const track = trackRef.current;
@@ -546,8 +614,10 @@ function Mosaic() {
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(1, canvas.clientWidth);
       const h = Math.max(1, canvas.clientHeight);
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+      const width = Math.floor(w * dpr);
+      const height = Math.floor(h * dpr);
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     function paint(pixel: number) {
@@ -603,13 +673,14 @@ function Mosaic() {
       if (t < 1) raf = requestAnimationFrame(tick);
     }
     const onTheme = () => paint(1);
+    const onResize = () => { resize(); paint(1); };
     resize();
-    window.addEventListener("resize", resize);
+    window.addEventListener("resize", onResize);
     window.addEventListener("spefi-theme", onTheme);
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("resize", resize);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("spefi-theme", onTheme);
     };
   }, []);

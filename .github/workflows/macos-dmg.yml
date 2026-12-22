@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "native/macos/**"
+      - "native/feedback/**"
       - "public/downloads/Spefi.dmg"
       - "public/downloads/version.json"
       - "version.json"

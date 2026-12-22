@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { UpdateLog } from "./update-log";
 import { playButtonClick, playSwitchToggle } from "@/lib/soundFx";
@@ -42,7 +42,11 @@ export function Lab() {
       ? "ADB is unlocked because Developer Options are on. It works, but it is slower. The normal path is AOA 2.0."
       : "Spefi stays on the USB-C cable. Wi-Fi, a locked screen, and Developer Options do not matter.";
 
+  const handshakeTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(handshakeTimer.current), []);
+
   function runHandshake() {
+    window.clearTimeout(handshakeTimer.current);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) {
       setStep(STEPS.length - 1);
@@ -58,7 +62,7 @@ export function Lab() {
       setClock(elapsed);
       setStep(i);
       i += 1;
-      if (i < STEPS.length) window.setTimeout(tick, 320);
+      handshakeTimer.current = i < STEPS.length ? window.setTimeout(tick, 320) : undefined;
     };
     tick();
   }
@@ -324,7 +328,7 @@ function Overview() {
     ["What it is", "A direct USB-C internet link from Android to Mac"],
     ["How", "AOA 2.0. Not a SOCKS5 proxy, and not a hotspot"],
     ["You need", "A cable. Not Wi-Fi, ADB, or Developer Options"],
-    ["Version", "3.84"],
+    ["Version", "4.0"],
     ["URL", "https://spefi.pages.dev"],
   ];
   return (

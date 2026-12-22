@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -42,12 +43,20 @@ class RelayTest {
             writer.send(Protocol.PONG, 0)
             assertTrue(blocked.await(3, TimeUnit.SECONDS))
             repeat(35) { writer.sendRealtimeUdp(9, byteArrayOf(1)) }
-            val queue = LinkedBlockingQueue<ByteArray>(1)
+            val queue = LinkedBlockingQueue<OutboundDatagram>(1)
             repeat(3) { enqueueDatagram(queue, byteArrayOf(it.toByte()), writer) }
+            val metrics = writer.delivery.snapshot()
+            assertEquals(35L, metrics.usbEnqueuedBytes)
+            assertEquals(0L, metrics.usbWrittenBytes)
+            assertEquals(3L, metrics.usbEvictedBytes)
+            assertEquals(32, metrics.udpRtQueuePeak)
+            assertEquals(3L, metrics.udpTxEnqueued)
+            assertEquals(1, metrics.udpTxQueuePeak)
             val stats = writer.takeTelemetry()
             val ping = byteArrayOf(1,2,3,4,5,6,7,8)
             val pong = buildPongPayload(55, ping, stats)
             assertEquals(44, pong.size)
+            assertArrayEquals(pong, buildPongPayload(55, ping + byteArrayOf(0,0,0,14), stats))
             assertEquals(55, Protocol.read32(pong, 4))
             assertArrayEquals(ping, pong.copyOfRange(8,16))
             assertEquals(35, Protocol.read32(pong, 16))
@@ -56,8 +65,8 @@ class RelayTest {
             assertEquals(2, Protocol.read32(pong, 40))
             assertEquals(8, buildPongPayload(55, byteArrayOf(), stats).size)
             assertEquals(0, writer.takeTelemetry().udpRtDropped)
-            val drained = object : LinkedBlockingQueue<ByteArray>(1) {
-                override fun offer(e: ByteArray): Boolean {
+            val drained = object : LinkedBlockingQueue<OutboundDatagram>(1) {
+                override fun offer(e: OutboundDatagram): Boolean {
                     if (super.offer(e)) return true
                     poll() // Concurrent drain immediately after failed offer.
                     return false
@@ -65,7 +74,7 @@ class RelayTest {
             }
             repeat(2) { enqueueDatagram(drained, byteArrayOf(it.toByte()), writer) }
             assertEquals(0, writer.takeTelemetry().udpTxDropped)
-            assertArrayEquals(byteArrayOf(1), drained.poll())
+            assertArrayEquals(byteArrayOf(1), requireNotNull(drained.poll()).bytes)
         } finally {
             resume.countDown()
             writer.close()
@@ -97,5 +106,123 @@ class RelayTest {
         assertEquals(90f, meter.shown, 0f)
         assertEquals(20, meter.tone)
         assertFalse(meter.update(90, 20))
+    }
+
+    @Test fun datagramPolicyAndOptionalPingSuffix() {
+        assertFalse(expediteUdp(443))
+        assertTrue(expediteUdp(53))
+        assertTrue(expediteUdp(444))
+        assertEquals(120000, receiveTimeoutMs(443, 0))
+        assertEquals(10000, receiveTimeoutMs(53, 0))
+        assertEquals(1, receiveTimeoutMs(53, 9_999_999_999))
+        assertNull(pingRttMs(ByteArray(8)))
+        val ping = ByteArray(12)
+        Protocol.write32(ping, 8, 14)
+        assertEquals(1.4, pingRttMs(ping)!!, 0.0)
+        Protocol.write32(ping, 8, -1)
+        assertNull(pingRttMs(ping))
+    }
+
+    @Test fun idleSenderResumesAndStopsOnReplacement() {
+        val local = InetAddress.getLoopbackAddress()
+        val writer = FrameWriter(java.io.ByteArrayOutputStream())
+        try {
+            DatagramSocket(0, local).use { peer ->
+                peer.soTimeout = 2000
+                repeat(2) { generation ->
+                    val dead = CountDownLatch(1)
+                    val leg = RelayServer.UdpLeg(local, peer.localPort, {}, writer, 987654,
+                        AtomicBoolean(true), { fail("USB failed") }) { dead.countDown() }
+                    leg.start()
+                    try {
+                        Thread.sleep(600)
+                        leg.enqueue(byteArrayOf(generation.toByte()))
+                        val packet = DatagramPacket(ByteArray(4), 4)
+                        peer.receive(packet)
+                        assertEquals(generation.toByte(), packet.data[0])
+                        peer.send(packet)
+                        val deadline = System.nanoTime() + 2_000_000_000
+                        while (writer.delivery.written.get() == 0L && System.nanoTime() < deadline) Thread.sleep(2)
+                        assertEquals(1L, writer.delivery.cell.get())
+                        assertEquals(1L, writer.delivery.written.get())
+                    } finally {
+                        leg.close()
+                    }
+                    assertTrue(dead.await(1, TimeUnit.SECONDS))
+                    val sender = Thread.getAllStackTraces().keys.firstOrNull { it.name == "spefi-udp-w-987654" }
+                    sender?.join(500)
+                    assertFalse(sender?.isAlive == true)
+                    writer.beginSession()
+                }
+            }
+        } finally {
+            writer.close()
+        }
+    }
+
+    @Test fun onlyCompletedPayloadWritesCount() {
+        val failed = CountDownLatch(1)
+        val writer = FrameWriter(object : OutputStream() {
+            override fun write(b: Int) {}
+            override fun flush() { throw java.io.IOException("disconnected") }
+        }) { failed.countDown() }
+        writer.send(Protocol.TCP_DATA, 7, ByteArray(16384))
+        assertTrue(failed.await(2, TimeUnit.SECONDS))
+        assertEquals(16384L, writer.delivery.enqueued.get())
+        assertEquals(0L, writer.delivery.written.get())
+
+        val gate = CountDownLatch(1)
+        val waiting = CountDownLatch(1)
+        val ok = FrameWriter(object : OutputStream() {
+            override fun write(b: Int) {}
+            override fun flush() { waiting.countDown(); gate.await(2, TimeUnit.SECONDS) }
+        })
+        try {
+            ok.send(Protocol.TCP_DATA, 1, ByteArray(16384))
+            assertTrue(waiting.await(2, TimeUnit.SECONDS))
+            ok.send(Protocol.PONG, 0, ByteArray(44))
+            ok.send(Protocol.TCP_DATA, 2, ByteArray(11))
+            ok.sendRealtimeUdp(3, ByteArray(13))
+            ok.send(Protocol.UDP_DATA, 4, ByteArray(17))
+            ok.dropFlow(4)
+            assertEquals(0L, ok.delivery.written.get())
+            gate.countDown()
+            ok.sendDisconnectAck()
+            val deadline = System.nanoTime() + 2_000_000_000
+            while (ok.delivery.written.get() < 16408 && System.nanoTime() < deadline) Thread.sleep(2)
+            assertEquals(16408L, ok.delivery.written.get())
+            assertEquals(17L, ok.delivery.evicted.get())
+        } finally {
+            gate.countDown()
+            ok.close()
+        }
+    }
+
+    @Test fun replacementIsolatesQueuedAndInFlightBytes() {
+        val blocked = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val writer = FrameWriter(object : OutputStream() {
+            override fun write(b: Int) {}
+            override fun flush() { blocked.countDown(); resume.await(2, TimeUnit.SECONDS) }
+        })
+        try {
+            val old = writer.delivery
+            writer.sendRealtimeUdp(1, ByteArray(10))
+            assertTrue(blocked.await(2, TimeUnit.SECONDS))
+            writer.sendRealtimeUdp(1, ByteArray(31))
+            writer.beginSession()
+            writer.sendRealtimeUdp(1, ByteArray(33), old)
+            writer.sendRealtimeUdp(1, ByteArray(7))
+            resume.countDown()
+            val deadline = System.nanoTime() + 2_000_000_000
+            while (writer.delivery.written.get() == 0L && System.nanoTime() < deadline) Thread.sleep(2)
+            assertEquals(10L, old.written.get())
+            assertEquals(31L, old.evicted.get())
+            assertEquals(7L, writer.delivery.enqueued.get())
+            assertEquals(7L, writer.delivery.written.get())
+        } finally {
+            resume.countDown()
+            writer.close()
+        }
     }
 }

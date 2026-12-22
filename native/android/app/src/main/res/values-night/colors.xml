@@ -1,0 +1,21 @@
+<resources>
+    <color name="canvas">#111215</color>
+    <color name="surface">#191B20</color>
+    <color name="surface_subtle">#21242B</color>
+    <color name="hairline">#262932</color>
+    <color name="ink_primary">#F4F5F8</color>
+    <color name="ink_secondary">#8E95A3</color>
+    <color name="cta_fill">#F4F5F8</color>
+    <color name="cta_ink">#111215</color>
+    <color name="live">#10B981</color>
+    <color name="live_tint">#0E2A20</color>
+    <color name="live_ink">#6EE7B7</color>
+    <color name="caution">#F59E0B</color>
+    <color name="drop">#F43F5E</color>
+    <color name="update_fill">#2B2112</color>
+    <color name="update_border">#925814</color>
+    <color name="update_ink">#FBBF24</color>
+    <color name="brand_orange">#EE8F10</color>
+    <color name="brand_blue">#3EB4F7</color>
+    <bool name="light_bars">false</bool>
+</resources>

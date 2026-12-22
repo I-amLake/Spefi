@@ -14,7 +14,7 @@ object AppUpdate {
     private const val APK_URL = "https://spefi.pages.dev/downloads/Spefi.apk"
     private const val MAX_FEED_BYTES = 16 * 1024
 
-    data class Offer(val url: String)
+    data class Offer(val url: String, val version: String = "")
 
     fun check(context: Context): Offer? {
         val connection = URL(FEED_URL).openConnection() as HttpURLConnection
@@ -40,7 +40,7 @@ object AppUpdate {
             if (android.getLong("versionCode") <= currentCode(context)) return null
             val url = android.getString("downloadUrl")
             if (url != APK_URL) throw IOException("Unexpected Spefi download URL")
-            return Offer(url)
+            return Offer(url, android.optString("version"))
         } finally {
             connection.disconnect()
         }

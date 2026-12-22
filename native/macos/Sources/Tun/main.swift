@@ -102,9 +102,11 @@ func writeStatus() {
     let safe = detail.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     let safeCarrier = (engineBox?.carrierName ?? "").replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     let mbpsStr = String(format: "%.1f", recvMbps)
+    let rtt = phoneLinked && state == "up" ? engineBox?.usbRttMs : nil
+    let rttStr = rtt.map { String($0) } ?? "null"
     let linkedStr = phoneLinked ? "true" : "false"
     let json = """
-    {"launchId":"\(launchId)","pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
+    {"launchId":"\(launchId)","pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"usbRttMs":\(rttStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
     """
     let url = URL(fileURLWithPath: statusPath)
     try? json.data(using: .utf8)?.write(to: url, options: .atomic)

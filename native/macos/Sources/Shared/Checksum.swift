@@ -12,12 +12,16 @@ func put32(_ value: UInt32, _ buf: inout [UInt8], _ offset: Int) {
     buf[offset + 3] = UInt8(value & 0xFF)
 }
 
-func read16(_ buf: [UInt8], _ offset: Int) -> UInt16 {
-    (UInt16(buf[offset]) << 8) | UInt16(buf[offset + 1])
+func read16<C: RandomAccessCollection>(_ buf: C, _ relative: Int) -> UInt16
+where C.Element == UInt8, C.Index == Int {
+    let offset = buf.startIndex + relative
+    return (UInt16(buf[offset]) << 8) | UInt16(buf[offset + 1])
 }
 
-func read32(_ buf: [UInt8], _ offset: Int) -> UInt32 {
-    (UInt32(buf[offset]) << 24) | (UInt32(buf[offset + 1]) << 16) |
+func read32<C: RandomAccessCollection>(_ buf: C, _ relative: Int) -> UInt32
+where C.Element == UInt8, C.Index == Int {
+    let offset = buf.startIndex + relative
+    return (UInt32(buf[offset]) << 24) | (UInt32(buf[offset + 1]) << 16) |
         (UInt32(buf[offset + 2]) << 8) | UInt32(buf[offset + 3])
 }
 
@@ -75,4 +79,20 @@ func tcpChecksum6(src: [UInt8], dst: [UInt8], tcp: [UInt8]) -> UInt16 {
 
 func icmpv6Checksum6(src: [UInt8], dst: [UInt8], icmp: [UInt8]) -> UInt16 {
     transportChecksum(src: src, dst: dst, segment: icmp, proto: 58)
+}
+
+// Both addresses immediately precede the transport header in generated replies.
+// Sum the full contiguous range in one pass, including an odd trailing byte.
+func replyChecksum(_ ip: [UInt8], header: Int, proto: UInt8) -> UInt16 {
+    var sum = UInt32(proto) + UInt32(ip.count - header)
+    ip.withUnsafeBytes { bytes in
+        var i = header == 40 ? 8 : 12
+        while i + 1 < bytes.count {
+            sum &+= UInt32(UInt16(bigEndian: bytes.loadUnaligned(fromByteOffset: i, as: UInt16.self)))
+            i += 2
+        }
+        if i < bytes.count { sum &+= UInt32(bytes[i]) << 8 }
+    }
+    let result = finish(sum)
+    return result == 0 ? 0xffff : result
 }

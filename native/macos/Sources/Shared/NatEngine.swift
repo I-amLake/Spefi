@@ -1,6 +1,7 @@
 import Foundation
 
 struct FlowKey: Hashable {
+    var proto: UInt8
     var af: UInt8
     var src: Data
     var srcPort: UInt16
@@ -80,6 +81,23 @@ final class Flow {
     }
 }
 
+struct RollingRtt {
+    private var points: [(time: UInt64, ms: Double)] = []
+
+    mutating func record(sent: UInt64, now: UInt64) {
+        guard now >= sent, now - sent < 5_000_000_000 else { return }
+        points.removeAll { now - $0.time >= 5_000_000_000 }
+        points.append((now, Double(now - sent) / 1_000_000))
+    }
+
+    func median(at now: UInt64) -> Double? {
+        let values = points.filter { now >= $0.time && now - $0.time < 5_000_000_000 }.map(\.ms).sorted()
+        guard !values.isEmpty else { return nil }
+        let middle = (values[(values.count - 1) / 2] + values[values.count / 2]) / 2
+        return (middle * 10).rounded() / 10
+    }
+}
+
 /// Userspace NAT. Apps on the Mac think they are talking to the real server.
 /// Each TCP flow becomes one spliced socket on the phone; UDP datagrams are
 /// framed the same way. The upload window advances as the phone writes to
@@ -128,6 +146,13 @@ final class NatEngine {
     private var phoneTxBytes: UInt64 = 0
 
     // Per-second gaming telemetry accumulators (protected by lock).
+    private var rollingRtt = RollingRtt()
+    var usbRttMs: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped ? nil : rollingRtt.median(at: DispatchTime.now().uptimeNanoseconds)
+    }
+
     private var rttSamplesMs: [Double] = []
     private var intervalUdpTxPkts: UInt32 = 0
     private var intervalUdpRxPkts: UInt32 = 0
@@ -240,6 +265,11 @@ final class NatEngine {
                     pingPayload[i] = UInt8((sentNs >> UInt64((7 - i) * 8)) & 0xFF)
                 }
                 do {
+                    // Older relays echo only the first eight bytes. Keep PONG unchanged.
+                    if let ms = usbRttMs {
+                        pingPayload += [0, 0, 0, 0]
+                        put32(UInt32((ms * 10).rounded()), &pingPayload, 8)
+                    }
                     try link.send(type: SpefiProto.ping, id: 0, payload: pingPayload, priority: .control)
                 } catch {
                     lastError = "ping: \(error)"
@@ -362,6 +392,7 @@ final class NatEngine {
                 let echoed = UInt64(read32(frame.payload, 8)) << 32 | UInt64(read32(frame.payload, 12))
                 if echoed <= nowNs, let index = outstandingPings.firstIndex(of: echoed) {
                     outstandingPings.removeFirst(index + 1)
+                    rollingRtt.record(sent: echoed, now: nowNs)
                     if rttSamplesMs.count < 256 {
                         rttSamplesMs.append(Double(nowNs - echoed) / 1_000_000)
                     }
@@ -472,10 +503,10 @@ final class NatEngine {
         if (frag & 0x3FFF) != 0 { return }
         let total = Int(read16(ip, 2))
         let end = min(ip.count, max(total, ihl))
-        let src = Array(ip[12..<16])
-        let dst = Array(ip[16..<20])
-        if dst[0] >= 224 || dst == [255, 255, 255, 255] { return }
-        let segment = Array(ip[ihl..<end])
+        let src = ip[12..<16]
+        let dst = ip[16..<20]
+        if ip[16] >= 224 { return }
+        let segment = ip[ihl..<end]
         switch ip[9] {
         case 6:
             handleTcp(af: 4, src: src, dst: dst, segment: segment, effects: &effects)
@@ -491,9 +522,9 @@ final class NatEngine {
         let payloadLen = Int(read16(ip, 4))
         let end = min(ip.count, 40 + payloadLen)
         guard end >= 40 else { return }
-        let src = Array(ip[8..<24])
-        let dst = Array(ip[24..<40])
-        if dst[0] == 0xFF { return }
+        let src = ip[8..<24]
+        let dst = ip[24..<40]
+        if ip[24] == 0xFF { return }
 
         // Walk standard IPv6 extension headers (Hop-by-Hop, Routing, Fragment, Dest Options).
         var next = ip[6]
@@ -520,7 +551,7 @@ final class NatEngine {
             }
         }
         guard next == 6 || next == 17 else { return }
-        let segment = Array(ip[offset..<end])
+        let segment = ip[offset..<end]
         if next == 6 {
             handleTcp(af: 6, src: src, dst: dst, segment: segment, effects: &effects)
         } else {
@@ -532,18 +563,18 @@ final class NatEngine {
         af == 6 ? Self.maxMss6 : Self.maxMss4
     }
 
-    private func handleTcp(af: UInt8, src: [UInt8], dst: [UInt8], segment: [UInt8], effects: inout Effects) {
+    private func handleTcp(af: UInt8, src: ArraySlice<UInt8>, dst: ArraySlice<UInt8>, segment: ArraySlice<UInt8>, effects: inout Effects) {
         guard segment.count >= 20 else { return }
         let srcPort = read16(segment, 0)
         let dstPort = read16(segment, 2)
         let seq = read32(segment, 4)
         let ack = read32(segment, 8)
-        let dataOff = Int(segment[12] >> 4) * 4
+        let dataOff = Int(segment[segment.startIndex + 12] >> 4) * 4
         guard dataOff >= 20, segment.count >= dataOff else { return }
-        let flags = segment[13]
+        let flags = segment[segment.startIndex + 13]
         let window = read16(segment, 14)
-        let payload = Array(segment[dataOff...])
-        let key = FlowKey(af: af, src: Data(src), srcPort: srcPort, dst: Data(dst), dstPort: dstPort)
+        let payload = segment.dropFirst(dataOff)
+        let key = FlowKey(proto: 6, af: af, src: Data(src), srcPort: srcPort, dst: Data(dst), dstPort: dstPort)
 
         if flags & 0x02 != 0 && flags & 0x10 == 0 {
             if let existing = flows[key] {
@@ -567,7 +598,7 @@ final class NatEngine {
             if flow.peerWindow == 0 { flow.peerWindow = 65535 }
             flows[key] = flow
             byId[flow.id] = flow
-            let endpoint = endpointPayload(af: af, addr: dst, port: dstPort)
+            let endpoint = endpointPayload(af: af, addr: Array(dst), port: dstPort)
             effects.frames.append((SpefiProto.tcpOpen, flow.id, endpoint + [SpefiProto.uploadCreditCapability], .control))
             return
         }
@@ -592,7 +623,7 @@ final class NatEngine {
             let count = UInt32(payload.count)
             if !flow.clientFin, seq == flow.clientNext, count <= (flow.uploadCredit ?? .max) {
                 intervalTcpTxBytes &+= UInt64(payload.count)
-                effects.frames.append((SpefiProto.tcpData, flow.id, payload, .bulk))
+                effects.frames.append((SpefiProto.tcpData, flow.id, Array(payload), .bulk))
                 flow.clientNext &+= count
                 if let credit = flow.uploadCredit {
                     flow.uploadCredit = credit - count
@@ -616,9 +647,9 @@ final class NatEngine {
     private func handleUdp(
         af: UInt8,
         ip: [UInt8],
-        src: [UInt8],
-        dst: [UInt8],
-        segment: [UInt8],
+        src: ArraySlice<UInt8>,
+        dst: ArraySlice<UInt8>,
+        segment: ArraySlice<UInt8>,
         effects: inout Effects
     ) {
         guard segment.count >= 8 else { return }
@@ -628,7 +659,7 @@ final class NatEngine {
         // Optional clean QUIC (UDP/443) rejection: immediately return ICMP Port Unreachable
         // so browsers fall back to TCP/443 in milliseconds instead of stalling.
         if blockQuic && dstPort == 443 {
-            if let icmp = icmpPortUnreachable(af: af, origIp: ip, src: src, dst: dst) {
+            if let icmp = icmpPortUnreachable(af: af, origIp: ip, src: Array(src), dst: Array(dst)) {
                 effects.packets.append((af, icmp))
             }
             return
@@ -636,7 +667,7 @@ final class NatEngine {
 
         // Enforce Path MTU for UDP/QUIC so PMTUD converges immediately without silent drops.
         if ip.count > Self.utunMtu {
-            if let icmp = icmpPacketTooBig(af: af, origIp: ip, src: src, dst: dst, mtu: UInt16(Self.utunMtu)) {
+            if let icmp = icmpPacketTooBig(af: af, origIp: ip, src: Array(src), dst: Array(dst), mtu: UInt16(Self.utunMtu)) {
                 effects.packets.append((af, icmp))
             }
             return
@@ -644,8 +675,8 @@ final class NatEngine {
 
         let length = Int(read16(segment, 4))
         guard length >= 8, length <= segment.count else { return }
-        let payload = Array(segment[8..<length])
-        let key = FlowKey(af: af, src: Data(src), srcPort: srcPort, dst: Data(dst), dstPort: dstPort)
+        let payload = Array(segment.prefix(length).dropFirst(8))
+        let key = FlowKey(proto: 17, af: af, src: Data(src), srcPort: srcPort, dst: Data(dst), dstPort: dstPort)
         // A packet can arrive between the idle deadline and the periodic sweep.
         let now = udpClock()
         if let old = flows[key], old.udp, expired(old, at: now) {
@@ -660,7 +691,7 @@ final class NatEngine {
             nextId &+= 1
             flows[key] = flow
             byId[flow.id] = flow
-            effects.frames.append((SpefiProto.udpOpen, flow.id, endpointPayload(af: af, addr: dst, port: dstPort), .control))
+            effects.frames.append((SpefiProto.udpOpen, flow.id, endpointPayload(af: af, addr: Array(dst), port: dstPort), .control))
         }
         flow.lastActive = now
         intervalUdpTxPkts &+= 1
@@ -755,7 +786,7 @@ final class NatEngine {
             let room = Int32(bitPattern: (flow.sndUna &+ flow.peerWindow) &- flow.sndNxt)
             if room <= 0 { break }
             let n = min(flow.sendBuf.count, Int(room), segMax)
-            let chunk = Array(flow.sendBuf.prefix(n))
+            let chunk = flow.sendBuf.prefix(n)
             flow.sendBuf.removeFirst(n)
             let packet = tcpPacket(flow: flow, seq: flow.sndNxt, ack: flow.clientNext, flags: 0x18, payload: chunk, options: [])
             flow.sndNxt &+= UInt32(n)
@@ -796,21 +827,21 @@ final class NatEngine {
         return options + [1, 1, 4, 2]
     }
 
-    private func parseSynOptions(_ tcp: [UInt8], dataOff: Int) -> (mss: UInt16?, scale: UInt8?) {
+    private func parseSynOptions(_ tcp: ArraySlice<UInt8>, dataOff: Int) -> (mss: UInt16?, scale: UInt8?) {
         var mss: UInt16?
         var scale: UInt8?
         var i = 20
         while i < dataOff && i < tcp.count {
-            let kind = tcp[i]
+            let kind = tcp[tcp.startIndex + i]
             if kind == 0 { break }
             if kind == 1 { i += 1; continue }
             if i + 1 >= tcp.count { break }
-            let len = Int(tcp[i + 1])
+            let len = Int(tcp[tcp.startIndex + i + 1])
             if len < 2 || i + len > dataOff { break }
             if kind == 2 && len == 4 && i + 3 < tcp.count {
                 mss = read16(tcp, i + 2)
             } else if kind == 3 && len == 3 && i + 2 < tcp.count {
-                scale = min(tcp[i + 2], 14)
+                scale = min(tcp[tcp.startIndex + i + 2], 14)
             }
             i += len
         }
@@ -822,59 +853,64 @@ final class NatEngine {
         return UInt16(clamping: bytes >> (syn ? 0 : flow.receiveScale))
     }
 
-    private func tcpPacket(flow: Flow, seq: UInt32, ack: UInt32, flags: UInt8, payload: [UInt8], options: [UInt8]) -> [UInt8] {
-        let src = Array(flow.key.dst)
-        let dst = Array(flow.key.src)
-        let srcPort = flow.key.dstPort
-        let dstPort = flow.key.srcPort
-        if flow.key.af == 6 {
-            return build6(proto: 6, src: src, dst: dst, segment: tcpSegment(
-                srcPort: srcPort, dstPort: dstPort, seq: seq, ack: ack, flags: flags, window: uploadWindow(flow, syn: flags & 0x02 != 0), payload: payload, options: options,
-                checksum: { tcp in tcpChecksum6(src: src, dst: dst, tcp: tcp) }
-            ))
+    // Construct directly in the packet returned to utun. Only owned bytes escape.
+    private func reply(_ key: FlowKey, length: Int) -> [UInt8] {
+        let v6 = key.af == 6
+        let h = v6 ? 40 : 20
+        var ip = [UInt8](repeating: 0, count: h + length)
+        let width = v6 ? 16 : 4
+        ip.withUnsafeMutableBufferPointer { bytes in
+            key.dst.copyBytes(to: bytes.baseAddress! + h - 2 * width, count: width)
+            key.src.copyBytes(to: bytes.baseAddress! + h - width, count: width)
         }
-        return build4(proto: 6, src: src, dst: dst, segment: tcpSegment(
-            srcPort: srcPort, dstPort: dstPort, seq: seq, ack: ack, flags: flags, window: uploadWindow(flow, syn: flags & 0x02 != 0), payload: payload, options: options,
-            checksum: { tcp in tcpChecksum4(src: src, dst: dst, tcp: tcp) }
-        ))
+        if v6 {
+            ip[0] = 0x60
+            put16(UInt16(length), &ip, 4)
+            ip[6] = key.proto
+            ip[7] = 64
+        } else {
+            ip[0] = 0x45
+            put16(UInt16(ip.count), &ip, 2)
+            put16(ipIdent, &ip, 4)
+            ipIdent &+= 1
+            put16(0x4000, &ip, 6)
+            ip[8] = 64
+            ip[9] = key.proto
+            let sum = internetChecksum(ip[..<h])
+            put16(sum, &ip, 10)
+        }
+        put16(key.dstPort, &ip, h)
+        put16(key.srcPort, &ip, h + 2)
+        return ip
+    }
+
+    private func finishReply(_ ip: inout [UInt8], _ key: FlowKey, at h: Int) {
+        let sum = replyChecksum(ip, header: h, proto: key.proto)
+        put16(sum, &ip, h + (key.proto == 6 ? 16 : 6))
+    }
+
+    private func tcpPacket(flow: Flow, seq: UInt32, ack: UInt32, flags: UInt8, payload: ArraySlice<UInt8>, options: [UInt8]) -> [UInt8] {
+        let h = flow.key.af == 6 ? 40 : 20
+        let header = 20 + options.count
+        var ip = reply(flow.key, length: header + payload.count)
+        put32(seq, &ip, h + 4)
+        put32(ack, &ip, h + 8)
+        ip[h + 12] = UInt8(header / 4) << 4
+        ip[h + 13] = flags
+        put16(uploadWindow(flow, syn: flags & 0x02 != 0), &ip, h + 14)
+        if !options.isEmpty { ip.replaceSubrange((h + 20)..<(h + header), with: options) }
+        if !payload.isEmpty { ip.replaceSubrange((h + header)..<ip.count, with: payload) }
+        finishReply(&ip, flow.key, at: h)
+        return ip
     }
 
     private func udpPacket(_ flow: Flow, payload: [UInt8]) -> [UInt8] {
-        let src = Array(flow.key.dst)
-        let dst = Array(flow.key.src)
-        var udp = [UInt8](repeating: 0, count: 8 + payload.count)
-        put16(flow.key.dstPort, &udp, 0)
-        put16(flow.key.srcPort, &udp, 2)
-        put16(UInt16(udp.count), &udp, 4)
-        udp.replaceSubrange(8..<udp.count, with: payload)
-        if flow.key.af == 6 {
-            let c = udpChecksum6(src: src, dst: dst, udp: udp)
-            put16(c, &udp, 6)
-            return build6(proto: 17, src: src, dst: dst, segment: udp)
-        }
-        let c = udpChecksum4(src: src, dst: dst, udp: udp)
-        put16(c, &udp, 6)
-        return build4(proto: 17, src: src, dst: dst, segment: udp)
-    }
-
-    private func tcpSegment(
-        srcPort: UInt16, dstPort: UInt16, seq: UInt32, ack: UInt32, flags: UInt8, window: UInt16,
-        payload: [UInt8], options: [UInt8], checksum: ([UInt8]) -> UInt16
-    ) -> [UInt8] {
-        let headerLen = 20 + options.count
-        var tcp = [UInt8](repeating: 0, count: headerLen + payload.count)
-        put16(srcPort, &tcp, 0)
-        put16(dstPort, &tcp, 2)
-        put32(seq, &tcp, 4)
-        put32(ack, &tcp, 8)
-        tcp[12] = UInt8(headerLen / 4) << 4
-        tcp[13] = flags
-        put16(window, &tcp, 14)
-        if !options.isEmpty { tcp.replaceSubrange(20..<20 + options.count, with: options) }
-        if !payload.isEmpty { tcp.replaceSubrange(headerLen..<tcp.count, with: payload) }
-        let c = checksum(tcp)
-        put16(c, &tcp, 16)
-        return tcp
+        let h = flow.key.af == 6 ? 40 : 20
+        var ip = reply(flow.key, length: 8 + payload.count)
+        put16(UInt16(8 + payload.count), &ip, h + 4)
+        ip.replaceSubrange((h + 8)..<ip.count, with: payload)
+        finishReply(&ip, flow.key, at: h)
+        return ip
     }
 
     private func build4(proto: UInt8, src: [UInt8], dst: [UInt8], segment: [UInt8]) -> [UInt8] {

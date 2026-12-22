@@ -12,3 +12,6 @@ native/android/.gradle/
 native/android/build/
 native/android/local.properties
 *.idsig
+
+# The DMG staging directory includes an Applications symlink.
+native/macos/build/

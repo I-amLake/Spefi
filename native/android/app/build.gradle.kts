@@ -6,13 +6,14 @@ plugins {
 android {
     namespace = "dev.spefi.tether"
     compileSdk = 35
+    sourceSets.getByName("main").res.srcDir("../../feedback/res")
 
     defaultConfig {
         applicationId = "dev.spefi.tether"
         minSdk = 26
         targetSdk = 35
-        versionCode = 384
-        versionName = "3.84"
+        versionCode = 400
+        versionName = "4.0"
     }
 
     buildTypes {

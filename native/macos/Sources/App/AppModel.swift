@@ -224,11 +224,17 @@ final class AppModel: ObservableObject {
     @Published var detail = "Start Spefi on the phone, plug in the cable, then connect."
     @Published var busy = false
     @Published var up = false
-    @Published var phoneLinked = false
+    @Published var usbRttMs: Double?
+    @Published var phoneLinked = false {
+        didSet { if !phoneLinked { usbRttMs = nil } }
+    }
     @Published var adbFallback = false
     @Published var dnsMode: DnsMode = .carrier
     @Published var blockQuic = false
     @Published var updateAvailable = false
+    @Published var updateVersion = ""
+    @Published var downloading = false
+    @Published var updateNotice = ""
     @Published var updateNotes = ""
     @Published var debugOpen = false
     private var updateDownload: URL?
@@ -238,7 +244,7 @@ final class AppModel: ObservableObject {
     @Published var recvPct = 0
     @Published var recvMbps = 0.0
 
-    @Published var showIntro = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    @Published var showIntro = !UserDefaults.standard.bool(forKey: "spefi.reduceMotion") && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     @Published var introProgress: CGFloat = 0
     private var introStarted = false
 
@@ -296,11 +302,11 @@ final class AppModel: ObservableObject {
         guard showIntro, !introStarted else { return }
         introStarted = true
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { showIntro = false; return }
-        withAnimation(.easeOut(duration: 0.55)) {
+        withAnimation(.easeOut(duration: 0.46)) {
             introProgress = 1
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
-            withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.25)) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.46) { [weak self] in
+            withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.17)) {
                 self?.showIntro = false
             }
         }
@@ -467,6 +473,7 @@ final class AppModel: ObservableObject {
             checkAfter = Date().addingTimeInterval(300)
             updateAvailable = build > current
             updateDownload = updateAvailable ? download : nil
+            updateVersion = mac["version"] as? String ?? ""
             updateNotes = mac["notes"] as? String ?? ""
         }
     }
@@ -475,6 +482,8 @@ final class AppModel: ObservableObject {
         guard !busy, let download = updateDownload else { return }
         let id = activeLaunchId
         busy = true
+        downloading = true
+        updateNotice = ""
         detail = "Downloading the Spefi update…"
         Task.detached { [weak self] in
             do {
@@ -485,12 +494,16 @@ final class AppModel: ObservableObject {
                     guard self?.activeLaunchId == id, self?.quitting == false, self?.stopping == nil else { return }
                     NSWorkspace.shared.open(dest)
                     self?.busy = false
+                    self?.downloading = false
+                    self?.updateNotice = "Drag Spefi into Applications, then reopen it."
                     self?.detail = "Update disk opened. Drag Spefi into Applications, then reopen it."
                 }
             } catch {
                 await MainActor.run { [weak self] in
                     guard self?.activeLaunchId == id, self?.quitting == false, self?.stopping == nil else { return }
                     self?.busy = false
+                    self?.downloading = false
+                    self?.updateNotice = "Download failed. Try Update again."
                     self?.detail = "Update download failed: \(error.localizedDescription)"
                 }
             }
@@ -626,15 +639,18 @@ final class AppModel: ObservableObject {
     }
 
     func readStatus(id: String) {
-        guard activeLaunchId == id, helper?.isRunning == true,
+        guard activeLaunchId == id else { return }
+        guard helper?.isRunning == true,
               let data = try? Data(contentsOf: statusURL),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              json["launchId"] as? String == id else { return }
+              json["launchId"] as? String == id else { usbRttMs = nil; return }
         let state = json["state"] as? String ?? ""
         let text = json["detail"] as? String ?? ""
         let flows = json["flows"] as? Int ?? 0
         self.flows = flows
         self.phoneLinked = state == "up" && (json["phoneLinked"] as? Bool ?? true)
+        let modified = try? statusURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        usbRttMs = phoneLinked && (modified?.timeIntervalSinceNow ?? -5) > -5 ? json["usbRttMs"] as? Double : nil
         if phoneLinked || state == "error" { restarting = false }
         self.recvPct = json["recvPct"] as? Int ?? 0
         self.recvMbps = json["recvMbps"] as? Double ?? 0.0

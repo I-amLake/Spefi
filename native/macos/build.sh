@@ -29,6 +29,7 @@ swiftc -O -sdk "$SDK" -target "$TARGET" \
   -o "$APP/Contents/MacOS/spefi-tun"
 
 cp Info.plist "$APP/Contents/Info.plist"
+cp ../feedback/fx_linked.wav ../feedback/res/raw/fx_*.wav "$APP/Contents/Resources/"
 
 ICONSET="$OUT/AppIcon.iconset"
 mkdir -p "$ICONSET"

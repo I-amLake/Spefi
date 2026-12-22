@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "4.0",
+    title: "A New Look for USB Tethering",
+    platforms: ["macOS", "Android", "Website"],
+    concise: [
+      "Watch speed and delivery on a live graph, then expand Details to check the USB round trip",
+      "Both apps remember your theme and let you adjust sounds and motion. Android also offers haptic feedback",
+      "Android keeps background settings within reach and puts available updates above the sharing button",
+    ],
+    detailed:
+      "USB RTT measures the trip between your Mac and phone. Internet response times can differ. Android Settings now shows queue activity for troubleshooting. The relay keeps TCP and UDP flows separate even when they share the same addresses and ports. The website also handles repeated runs of the USB handshake demo more smoothly.",
+  },
+  {
     version: "3.84",
     title: "Responsive Controls & Clearer USB Status",
     platforms: ["macOS", "Android", "Website"],

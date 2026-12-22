@@ -16,7 +16,6 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 private fun write64(value: Long, dst: ByteArray = ByteArray(8), offset: Int = 0): ByteArray {
     for (i in 0..7) {
@@ -47,14 +46,29 @@ internal fun receiveDatagram(socket: DatagramSocket, packet: DatagramPacket) {
     socket.receive(packet)
 }
 
-internal fun udpExpired(port: Int, idleNs: Long) =
-    idleNs >= if (port == 53) 10_000_000_000L else 120_000_000_000L
+private fun idleLimitNs(port: Int) = if (port == 53) 10_000_000_000L else 120_000_000_000L
 
-internal fun enqueueDatagram(queue: LinkedBlockingQueue<ByteArray>, payload: ByteArray, writer: FrameWriter) {
-    if (!queue.offer(payload)) {
+internal fun udpExpired(port: Int, idleNs: Long) = idleNs >= idleLimitNs(port)
+
+internal fun receiveTimeoutMs(port: Int, idleNs: Long) =
+    ((idleLimitNs(port) - idleNs + 999_999L) / 1_000_000L).coerceAtLeast(1).toInt()
+
+internal fun expediteUdp(destinationPort: Int) = destinationPort != 443
+
+internal data class OutboundDatagram(val bytes: ByteArray, val queuedNs: Long = System.nanoTime())
+
+internal fun enqueueDatagram(queue: LinkedBlockingQueue<OutboundDatagram>, payload: ByteArray, writer: FrameWriter) {
+    val item = OutboundDatagram(payload)
+    if (!queue.offer(item)) {
         if (queue.poll() != null) writer.noteTxDrop()
-        queue.offer(payload)
+        if (!queue.offer(item)) { writer.noteTxDrop(); return }
     }
+    writer.noteTxQueued(queue.size.coerceAtLeast(1))
+}
+
+internal fun pingRttMs(payload: ByteArray): Double? {
+    if (payload.size != 12) return null
+    return Protocol.read32(payload, 8).takeIf { it in 0..50000 }?.div(10.0)
 }
 
 internal fun <T : Any> retireLeg(legs: ConcurrentHashMap<Int, T>, id: Int, leg: T) =
@@ -73,18 +87,21 @@ class RelayServer(
     private var acceptThread: Thread? = null
     @Volatile private var adbClient: Socket? = null
 
+    private val accessoryUdp = ConcurrentHashMap<Int, UdpLeg>()
     private val accessoryAlive = AtomicBoolean(true)
     @Volatile private var accessoryWriter: FrameWriter? = null
 
     fun cancelAccessory() {
         accessoryAlive.set(false)
         accessoryWriter?.close()
+        accessoryUdp.values.forEach { it.close() }
     }
 
-    private val cellRxBytes = AtomicLong(0)
-    private val usbTxBytes = AtomicLong(0)
+    @Volatile private var counters = DeliveryCounters()
+    @Volatile private var rtt: Pair<Long, Double>? = null
 
-    fun metrics(): Pair<Long, Long> = cellRxBytes.get() to usbTxBytes.get()
+    fun metrics() = counters.snapshot()
+    fun usbRttMs(): Double? = rtt?.takeIf { System.nanoTime() - it.first < 5_000_000_000L }?.second
 
     fun startAdbFallback() {
         if (!running.compareAndSet(false, true)) return
@@ -189,7 +206,7 @@ class RelayServer(
         val writer = FrameWriter(output, onWriteError = ::failLink)
         if (alive === accessoryAlive) accessoryWriter = writer
         val tcp = ConcurrentHashMap<Int, TcpLeg>()
-        val udp = ConcurrentHashMap<Int, UdpLeg>()
+        val udp = if (alive === accessoryAlive) accessoryUdp else ConcurrentHashMap<Int, UdpLeg>()
         var remoteDisconnect = false
         var linked = false
         var lastNetInfo: CarrierNetworkInfo? = null
@@ -206,8 +223,9 @@ class RelayServer(
                         udp.values.forEach { it.close() }
                         tcp.clear()
                         udp.clear()
-                        cellRxBytes.set(0)
-                        usbTxBytes.set(0)
+                        writer.beginSession()
+                        counters = writer.delivery
+                        rtt = null
                         onFlows(0)
                         writer.send(Protocol.HELLO_ACK, 0, byteArrayOf(0, Protocol.VERSION.toByte()), highPriority = true)
                         val info = cellular.carrierNetworkInfo()
@@ -219,7 +237,8 @@ class RelayServer(
                         failLink()
                     }
                     Protocol.PING -> try {
-                        val pong = buildPongPayload(usbTxBytes.get(), frame.payload, writer.takeTelemetry())
+                        rtt = pingRttMs(frame.payload)?.let { System.nanoTime() to it }
+                        val pong = buildPongPayload(writer.delivery.written.get(), frame.payload, writer.takeTelemetry())
                         writer.send(Protocol.PONG, 0, pong, highPriority = true)
                         val info = cellular.carrierNetworkInfo()
                         if (linked && info != lastNetInfo) {
@@ -285,6 +304,7 @@ class RelayServer(
             if (!remoteDisconnect) onLinkClosed()
         } finally {
             alive.set(false)
+            rtt = null
             writer.close()
             if (accessoryWriter === writer) accessoryWriter = null
             tcp.values.forEach { it.close() }
@@ -316,6 +336,7 @@ class RelayServer(
         val socket = Socket()
         // Older peers send only the 19-byte endpoint and ignore upload credit.
         val creditEnabled = payload.getOrNull(19) == Protocol.UPLOAD_CREDIT_CAPABILITY
+        val session = writer.delivery
         val leg = TcpLeg(socket, alive, creditEnabled, onCredit = { bytes ->
             writer.send(Protocol.TCP_UPLOAD_CREDIT, id, creditPayload(bytes), highPriority = true)
         }, onError = {
@@ -357,14 +378,13 @@ class RelayServer(
                     val n = remote.read(buf)
                     if (n < 0) break
                     if (n == 0) continue
-                    cellRxBytes.addAndGet(n.toLong())
+                    session.cell.addAndGet(n.toLong())
                     flowRxTotal += n.toLong()
                     // Prioritize TLS handshakes, DASH/HLS manifests, and DRM license calls
                     // ahead of sustained 1080p/4K video segment bursts.
                     val prioritize = flowRxTotal <= INTERACTIVE_BURST_BYTES || n <= SMALL_FRAME_BYTES
                     try {
-                        writer.send(Protocol.TCP_DATA, id, buf.copyOf(n), highPriority = prioritize)
-                        usbTxBytes.addAndGet(n.toLong())
+                        writer.send(Protocol.TCP_DATA, id, buf.copyOf(n), highPriority = prioritize, session = session)
                     } catch (_: Exception) {
                         failLink()
                         break
@@ -434,7 +454,7 @@ class RelayServer(
             return
         }
         try {
-            val leg = UdpLeg(host, port, cellular, writer, id, alive, cellRxBytes, usbTxBytes, failLink) { retiring ->
+            val leg = UdpLeg(host, port, cellular::bind, writer, id, alive, failLink) { retiring ->
                 if (retireLeg(udp, id, retiring)) {
                     writer.dropFlow(id)
                     onFlows(flowCount())
@@ -532,21 +552,19 @@ class RelayServer(
         }
     }
 
-    private class UdpLeg(
+    internal class UdpLeg(
         private val host: InetAddress,
         private val port: Int,
-        cellular: CellularBinder,
+        bindNetwork: (DatagramSocket) -> Unit,
         private val writer: FrameWriter,
         private val id: Int,
         private val alive: AtomicBoolean,
-        private val cellRxBytes: AtomicLong,
-        private val usbTxBytes: AtomicLong,
         private val failLink: () -> Unit,
         private val onDead: (UdpLeg) -> Unit,
     ) {
+        private val session = writer.delivery
         private val socket = DatagramSocket(null).apply {
             reuseAddress = true
-            soTimeout = 1500
             try {
                 receiveBufferSize = 1024 * 1024
                 sendBufferSize = 1024 * 1024
@@ -554,20 +572,29 @@ class RelayServer(
                 receiveBufferSize = 256 * 1024
                 sendBufferSize = 256 * 1024
             }
-            if (port != 443) {
+            if (expediteUdp(this@UdpLeg.port)) {
                 try {
                     trafficClass = 0xB8 // DSCP EF for real-time gaming/DNS datagrams
                 } catch (_: Exception) {
                 }
             }
-            cellular.bind(this)
-            bind(InetSocketAddress(0))
+            try {
+                bindNetwork(this)
+                bind(InetSocketAddress(0))
+            } catch (e: Exception) {
+                close()
+                throw e
+            }
         }
-        private val sendQueue = LinkedBlockingQueue<ByteArray>(if (port == 443) UDP_QUIC_SEND_QUEUE_LIMIT else UDP_SEND_QUEUE_LIMIT)
+        private val sendQueue = LinkedBlockingQueue<OutboundDatagram>(if (port == 443) UDP_QUIC_SEND_QUEUE_LIMIT else UDP_SEND_QUEUE_LIMIT)
         @Volatile private var closed = false
         @Volatile private var last = System.nanoTime()
 
+        private var sender: Thread? = null
+
+        @Synchronized
         fun start() {
+            if (closed || !alive.get()) return close()
             val tx = Thread({
                 try {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE)
@@ -576,7 +603,10 @@ class RelayServer(
                 val outPacket = DatagramPacket(ByteArray(0), 0, host, port)
                 try {
                     while (alive.get() && !closed) {
-                        val payload = sendQueue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                        val item = sendQueue.take()
+                        if (closed || !alive.get()) break
+                        val payload = item.bytes
+                        writer.noteTxWait(System.nanoTime() - item.queuedNs)
                         last = System.nanoTime()
                         outPacket.setData(payload, 0, payload.size)
                         socket.send(outPacket)
@@ -586,6 +616,7 @@ class RelayServer(
                     close()
                 }
             }, "spefi-udp-w-$id")
+            sender = tx
             tx.start()
 
             val rx = Thread({
@@ -596,26 +627,33 @@ class RelayServer(
                 val buf = ByteArray(65535)
                 val packet = DatagramPacket(buf, buf.size)
                 val priority = UdpPriority()
+                var timeout = 0
                 try {
                     while (alive.get() && !closed) {
-                        if (udpExpired(port, System.nanoTime() - last) && retireIfIdle()) break
+                        val idle = System.nanoTime() - last
+                        if (udpExpired(port, idle) && retireIfIdle()) break
+                        val remaining = receiveTimeoutMs(port, idle)
+                        if (timeout != remaining) {
+                            socket.soTimeout = remaining
+                            timeout = remaining
+                        }
                         try {
                             receiveDatagram(socket, packet)
                         } catch (_: SocketTimeoutException) {
                             continue
                         }
+                        if (closed || !alive.get()) break
                         val nowNs = System.nanoTime()
                         last = nowNs
-                        cellRxBytes.addAndGet(packet.length.toLong())
+                        session.cell.addAndGet(packet.length.toLong())
                         val isRealtime = priority.isRealtime(port, packet.length, nowNs)
                         val copy = packet.data.copyOf(packet.length)
                         try {
                             if (isRealtime) {
-                                writer.sendRealtimeUdp(id, copy)
+                                writer.sendRealtimeUdp(id, copy, session)
                             } else {
-                                writer.send(Protocol.UDP_DATA, id, copy, highPriority = false)
+                                writer.send(Protocol.UDP_DATA, id, copy, session = session)
                             }
-                            usbTxBytes.addAndGet(packet.length.toLong())
                         } catch (_: Exception) {
                             failLink()
                             break
@@ -648,6 +686,7 @@ class RelayServer(
         fun close() {
             if (closed) return
             closed = true
+            sender?.interrupt()
             sendQueue.clear()
             try {
                 socket.close()

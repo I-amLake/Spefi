@@ -12,10 +12,11 @@ struct SpefiApp: App {
 }
 
 enum SpefiPanelLayout {
-    static let width: CGFloat = 332
+    static let width: CGFloat = 320
     static let gap: CGFloat = 6
 
     static func frame(height: CGFloat, button: NSRect, visibleFrame: NSRect) -> NSRect {
+        let height = min(height, max(1, min(button.minY - gap, visibleFrame.maxY) - visibleFrame.minY))
         let x = min(max(button.midX - width / 2, visibleFrame.minX), visibleFrame.maxX - width)
         let top = min(button.minY - gap, visibleFrame.maxY)
         return NSRect(x: x, y: top - ceil(height), width: width, height: ceil(height))
@@ -40,7 +41,7 @@ final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var liveSubscription: AnyCancellable?
     private var localMonitor: Any?
     private var globalMonitor: Any?
-    private var contentHeight: CGFloat = 1
+    private var contentHeight: CGFloat = 350
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -85,13 +86,14 @@ final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             return
         }
         hostingView.layoutSubtreeIfNeeded()
-        contentHeight = max(contentHeight, hostingView.fittingSize.height)
         model.setPanelVisible(true)
+        if model.showIntro { Feedback.play(.start) }
+        model.playIntroIfNeeded()
         model.refreshDevices()
         model.checkForUpdate()
         positionPanel(animated: false)
         NSApp.activate(ignoringOtherApps: true)
-        let fade = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let fade = !Feedback.reduced
         panel.alphaValue = fade ? 0 : 1
         panel.makeKeyAndOrderFront(nil)
         if fade {
@@ -117,8 +119,9 @@ final class SpefiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let buttonRect = window.convertToScreen(button.convert(button.bounds, to: nil))
         let frame = SpefiPanelLayout.frame(height: contentHeight, button: buttonRect,
                                            visibleFrame: screen.visibleFrame)
+        guard frame != panel.frame else { return }
         panel.setFrame(frame, display: true,
-                       animate: animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+                       animate: animated && !Feedback.reduced)
         panel.invalidateShadow()
     }
 

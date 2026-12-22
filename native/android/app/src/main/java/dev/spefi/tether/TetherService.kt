@@ -31,13 +31,20 @@ class TetherService : Service() {
         val macConnected: Boolean = false,
         val cellular: Boolean = false,
         val flows: Int = 0,
+        val usbRttMs: Double? = null,
+        val delivery: DeliveryMetrics = DeliveryMetrics(),
         val sentPct: Int = 0,
         val sentMbps: Double = 0.0,
         val detail: String = "Stopped",
     )
 
     inner class LocalBinder : Binder() {
-        fun snapshot(): Snapshot = this@TetherService.snapshot
+        fun snapshot(): Snapshot {
+            val state = this@TetherService.snapshot
+            if (!state.macConnected) return state
+            val session = activeSession ?: relay ?: return state
+            return state.copy(usbRttMs = session.usbRttMs(), delivery = session.metrics())
+        }
         fun isRunning(): Boolean = started
     }
 
@@ -89,7 +96,9 @@ class TetherService : Service() {
             val session = activeSession ?: relay
             val connected = snapshot.macConnected
             if (connected && session != null) {
-                val (cellRx, usbTx) = session.metrics()
+                val metrics = session.metrics()
+                val cellRx = metrics.cellRxBytes
+                val usbTx = metrics.usbWrittenBytes
                 val elapsedSec = if (lastMeterNs > 0) (now - lastMeterNs) / 1_000_000_000.0 else 5.0
                 val deltaCell = (cellRx - lastCellRx).coerceAtLeast(0L)
                 val deltaUsb = (usbTx - lastUsbTx).coerceAtLeast(0L)

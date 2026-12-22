@@ -189,12 +189,14 @@ for size in [8,16,36,43,44] {
     precondition(engine.takeTelemetryInterval().phoneFields == nil)
 }
 final class UdpLink: RelayLink {
+    var tcpOpens: [UInt32] = []
     var opens: [UInt32] = []
     func hello() throws {}
     func close() {}
     func waitReadable(ms: Int32) -> Bool { false }
     func recv() throws -> Frame { fatalError() }
     func send(type: UInt8, id: UInt32, payload: [UInt8]) throws {
+        if type == SpefiProto.tcpOpen { tcpOpens.append(id) }
         if type == SpefiProto.udpOpen { opens.append(id) }
     }
 }
@@ -231,3 +233,55 @@ for port: UInt16 in [53, 443] {
     precondition(engine.flowCount == 0)
 }
 print("Passed legacy and split PONG, DNS retry, delayed replies, re-open and late close.")
+
+var rolling = RollingRtt()
+precondition(rolling.median(at: 0) == nil)
+rolling.record(sent: 0, now: 1_110_000)
+rolling.record(sent: 1_000_000, now: 3_200_000)
+precondition(rolling.median(at: 3_200_000) == 1.7)
+precondition(rolling.median(at: 5_001_110_000) == 2.2)
+precondition(rolling.median(at: 5_003_200_000) == nil)
+
+for v6 in [false, true] {
+    for tcpFirst in [false, true] {
+        let link = UdpLink()
+        let engine = NatEngine(link: link)
+        let h = v6 ? 40 : 20
+        var syn = [UInt8](repeating: 0, count: h + 20)
+        syn[0] = v6 ? 0x60 : 0x45
+        syn[v6 ? 6 : 9] = 6
+        syn[h-1] = 1
+        put16(v6 ? 20 : 40, &syn, v6 ? 4 : 2)
+        put16(8888, &syn, h)
+        put16(443, &syn, h+2)
+        syn[h+12] = 0x50
+        syn[h+13] = 2
+        var udp = syn
+        udp[v6 ? 6 : 9] = 17
+        put16(9, &udp, h+4)
+        engine.ingest(ip: tcpFirst ? syn : udp)
+        engine.ingest(ip: tcpFirst ? udp : syn)
+        precondition(engine.flowCount == 2 && link.opens.count == 1 && link.tcpOpens.count == 1)
+        let tid = link.tcpOpens[0], uid = link.opens[0]
+        precondition(tid != uid)
+        var replies: [UInt8] = []
+        engine.onOutgoingPacket = { _, bytes in
+            let proto = bytes[v6 ? 6 : 9]
+            replies.append(proto)
+            let addresses = Array(bytes[(v6 ? 8 : 12)..<h])
+            let pseudo = addresses + [0, proto, 0, UInt8(bytes.count - h)]
+            precondition(reference(pseudo + Array(bytes.dropFirst(h))) == 0)
+            if !v6 { precondition(reference(Array(bytes.prefix(h))) == 0) }
+        }
+        engine.receive(Frame(type: SpefiProto.tcpOpenOk, id: tid, payload: []))
+        engine.receive(Frame(type: SpefiProto.udpData, id: uid, payload: [1,2,3]))
+        syn[h+13] = 4
+        engine.ingest(ip: syn)
+        engine.ingest(ip: udp)
+        engine.receive(Frame(type: SpefiProto.udpData, id: uid, payload: [4]))
+        precondition(engine.flowCount == 1 && link.opens == [uid] && replies == [6,17,17])
+        engine.receive(Frame(type: SpefiProto.udpClose, id: uid, payload: []))
+        precondition(engine.flowCount == 0)
+    }
+}
+print("Passed rolling RTT and dual-stack TCP/UDP tuple isolation.")
