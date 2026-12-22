@@ -1,15 +1,15 @@
 {
-  "version": "4.0",
+  "version": "4.01",
   "macos": {
-    "version": "4.0",
-    "build": 400,
+    "version": "4.01",
+    "build": 401,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "A redesigned menu bar panel with a live speed graph, USB round-trip time in Details, saved themes and optional sound effects."
+    "notes": "Retries the USB handshake every 350 ms while Android opens the connection and keeps the reset cooldown."
   },
   "android": {
-    "version": "4.0",
-    "versionCode": 400,
+    "version": "4.01",
+    "versionCode": 401,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "A new sharing screen with a live speed graph, background controls, USB diagnostics and optional sounds and haptics."
+    "notes": "Removes the oversized startup logo, moves Background running below Sharing and checks for USB more frequently while waiting."
   }
 }

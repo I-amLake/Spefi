@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "4.01",
+    title: "Faster USB Handshakes & Android Launch Polish",
+    platforms: ["macOS", "Android"],
+    concise: [
+      "The Mac retries the USB handshake every 350 ms while the phone opens the connection",
+      "Android starts without the oversized logo flash and stops polling when the USB pipe opens",
+      "The compact Update button sits above Sharing, with Background running just below it",
+    ],
+    detailed:
+      "The Mac gives Android about 2.5 seconds to reply before requesting a USB reset. A stalled USB write still triggers fast recovery, and the eight-second reset cooldown remains in place. Android resumes polling when the pipe closes while sharing is active.",
+  },
+  {
     version: "4.0",
     title: "A New Look for USB Tethering",
     platforms: ["macOS", "Android", "Website"],
