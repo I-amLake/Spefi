@@ -1,10 +1,10 @@
 {
-  "version": "4.04",
+  "version": "4.05",
   "macos": {
-    "version": "4.04",
-    "build": 404,
+    "version": "4.05",
+    "build": 405,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Keeps Mac routes and DNS in place for up to 6 seconds during short USB interruptions. Faster recovery after charging pauses."
+    "notes": "Gives stalled USB writes more time to finish and starts restoring Mac networking as soon as you disconnect."
   },
   "android": {
     "version": "4.03",

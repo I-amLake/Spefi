@@ -10,11 +10,14 @@ func spefi_aoa_connect(_ dev: inout OpaquePointer?, _ err: UnsafeMutablePointer<
     return 0
 }
 func spefi_aoa_close(_ dev: OpaquePointer) {}
+var readFailure: Int32 = 0
 var helloTimes = [TimeInterval]()
 var ackOnHello: Int?
 var echoId: UInt32?
 var staleAck = false
-func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: Int32, _ ms: Int32) -> Int32 {
+func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: Int32, _ ms: Int32, _ kr: inout Int32) -> Int32 {
+    kr = readFailure
+    if kr != 0 { return -1 }
     guard !helloTimes.isEmpty else { return 0 }
     if helloTimes.count == ackOnHello {
         let id = staleAck ? 0 : (echoId ?? 0)
@@ -29,13 +32,42 @@ func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: I
 }
 var injectedKr: Int32 = 0
 var lastWriteTimeoutMs: Int32 = 0
-func spefi_aoa_last_kr(_ dev: OpaquePointer) -> Int32 { injectedKr }
-func spefi_aoa_write(_ dev: OpaquePointer, _ buf: UnsafeRawPointer, _ n: Int32, _ ms: Int32) -> Int32 {
+var simulatedStallMs: Int32 = 0
+var aborts = 0
+var stallDisconnect = false
+var ignoreAbort = false
+var abortResult: Int32 = 0
+let wedged = DispatchSemaphore(value: 0)
+let unblock = DispatchSemaphore(value: 0)
+func spefi_aoa_abort_write(_ dev: OpaquePointer) -> Int32 {
+    aborts += 1
+    if stallDisconnect {
+        if !ignoreAbort { unblock.signal() }
+        return abortResult
+    }
+    if aborts == 1 { release.signal() }
+    return 0
+}
+func spefi_aoa_write(_ dev: OpaquePointer, _ buf: UnsafeRawPointer, _ n: Int32, _ ms: Int32, _ kr: inout Int32) -> Int32 {
+    kr = injectedKr
     lastWriteTimeoutMs = ms
     if injectedKr != 0 { return -1 }
     var bytes = Array(UnsafeRawBufferPointer(start: buf, count: Int(n)))
+    if stallDisconnect {
+        wedged.signal()
+        precondition(unblock.wait(timeout: .now() + 5) == .success)
+        return -1
+    }
     if let frame = try? takeFrame(from: &bytes), frame.type == SpefiProto.ping {
         started.signal()
+        if simulatedStallMs > 0 {
+            Thread.sleep(forTimeInterval: Double(min(ms, simulatedStallMs)) / 1000)
+            if ms < simulatedStallMs {
+                kr = Int32(bitPattern: 0xe0004051)
+                return -1
+            }
+            return n
+        }
         precondition(release.wait(timeout: .now() + 3) == .success)
         return n
     }
@@ -52,13 +84,62 @@ try link.send(type: SpefiProto.ping, id: 0, payload: [], priority: .control)
 precondition(started.wait(timeout: .now() + 3) == .success)
 try link.send(type: SpefiProto.tcpData, id: 10, payload: [1,2,3], priority: .bulk)
 try link.send(type: SpefiProto.tcpClose, id: 10, payload: [0], priority: .control)
-precondition(lastWriteTimeoutMs > 1000 && lastWriteTimeoutMs <= 1500)
+precondition(lastWriteTimeoutMs > AoaLink.dataWriteTimeoutMs - 100 && lastWriteTimeoutMs <= AoaLink.dataWriteTimeoutMs)
 release.signal()
 precondition(sent.wait(timeout: .now() + 3) == .success)
 link.close()
 precondition(written == [SpefiProto.tcpData, SpefiProto.tcpClose], "FIN overtook queued TCP data")
 
 func logTun(_ message: String) {}
+
+precondition(aborts == 0)
+// A single delayed transfer must complete once or fail the stream, never replay.
+for budget: Int32 in [1500, 5000] {
+    let stalled = try AoaLink.connect(dataWriteTimeoutMs: budget)
+    simulatedStallMs = 2000
+    try stalled.send(type: SpefiProto.ping, id: 0, payload: [])
+    precondition(started.wait(timeout: .now() + 1) == .success)
+    try stalled.send(type: SpefiProto.tcpData, id: 17, payload: [4], priority: .bulk)
+    if budget == 1500 {
+        precondition(sent.wait(timeout: .now() + 2.5) == .timedOut)
+        precondition(stalled.waitReadable(ms: 1))
+        do { _ = try stalled.recv(); fatalError("expected timeout") }
+        catch { precondition("\(error)".contains("0xe0004051")) }
+    } else {
+        precondition(sent.wait(timeout: .now() + 3) == .success)
+        precondition(written == [SpefiProto.tcpData, SpefiProto.tcpClose, SpefiProto.tcpData])
+        precondition(!stalled.waitReadable(ms: 1))
+    }
+    stalled.close()
+    simulatedStallMs = 0
+    precondition(started.wait(timeout: .now()) == .timedOut)
+    print("Passed simulated 2 s USB stall at \(budget) ms budget.")
+}
+
+let blockedWriter = try AoaLink.connect()
+try blockedWriter.send(type: SpefiProto.ping, id: 0, payload: [])
+precondition(started.wait(timeout: .now() + 1) == .success)
+let closingAt = ProcessInfo.processInfo.systemUptime
+blockedWriter.close()
+blockedWriter.close()
+precondition(aborts > 0 && ProcessInfo.processInfo.systemUptime - closingAt < 1)
+let brokenRead = try AoaLink.connect()
+readFailure = Int32(bitPattern: 0xe00002c0)
+precondition(brokenRead.waitReadable(ms: 1))
+do { _ = try brokenRead.recv(); fatalError("missing read failure") }
+catch { precondition("\(error)".contains("USB read failed kr=0xe00002c0")) }
+brokenRead.close()
+readFailure = 0
+let brokenWrite = try AoaLink.connect()
+injectedKr = Int32(bitPattern: 0xe0004051)
+try brokenWrite.send(type: SpefiProto.ping, id: 0, payload: [])
+let endWait = Date().addingTimeInterval(1)
+while !brokenWrite.waitReadable(ms: 1) && Date() < endWait { Thread.sleep(forTimeInterval: 0.001) }
+do { _ = try brokenWrite.recv(); fatalError("missing write failure") }
+catch { precondition("\(error)".contains("USB write failed bytes=-1 kr=0xe0004051")) }
+brokenWrite.close()
+injectedKr = 0
+print("Passed blocked close, repeated close and directional USB failures.")
 
 var udp = UdpPriority()
 let start: UInt64 = 1_000_000_000
@@ -452,3 +533,50 @@ for v6 in [false, true] {
     }
 }
 print("Passed rolling RTT and dual-stack TCP/UDP tuple isolation.")
+
+// A driver can ignore the DISCONNECT timeout even when writeLock was free.
+// Let the mock return after observing the forced-exit decision, so no worker
+// or fake device survives into the next test.
+for mode in 0...2 {
+    let link = try AoaLink.connect()
+    stallDisconnect = true
+    ignoreAbort = mode != 0
+    abortResult = mode == 2 ? Int32(bitPattern: 0xe00002c0) : 0
+    aborts = 0
+    let restored = DispatchSemaphore(value: 0)
+    let closed = DispatchSemaphore(value: 0)
+    let start = ProcessInfo.processInfo.systemUptime
+    let clean = HelperShutdown.finish(restore: {
+        restored.signal()
+    }, notify: {
+        _ = try? link.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
+    }, close: {
+        precondition(restored.wait(timeout: .now()) == .success)
+        precondition(wedged.wait(timeout: .now()) == .success)
+        link.close()
+        closed.signal()
+    })
+    precondition(clean == (mode == 0))
+    precondition(ProcessInfo.processInfo.systemUptime - start < 1.8)
+    if !clean {
+        precondition(closed.wait(timeout: .now()) == .timedOut)
+        unblock.signal()
+    }
+    precondition(closed.wait(timeout: .now() + 1) == .success)
+    precondition(mode == 1 ? (2...7).contains(aborts) : aborts == 1)
+    stallDisconnect = false
+}
+let restoring = DispatchSemaphore(value: 0)
+let restoredOnce = DispatchSemaphore(value: 0)
+let slowRoutes = RouteLifetime<FakeRoutes> { _ in
+    restoring.signal()
+    Thread.sleep(forTimeInterval: 0.9)
+    restoredOnce.signal()
+}
+_ = try slowRoutes.acquire(stopping: { false }, create: FakeRoutes.init)
+slowRoutes.hold(until: .now())
+precondition(restoring.wait(timeout: .now() + 1) == .success)
+precondition(HelperShutdown.finish(restore: { slowRoutes.teardown() }, notify: {}, close: {}))
+precondition(restoredOnce.wait(timeout: .now()) == .success)
+precondition(restoredOnce.wait(timeout: .now()) == .timedOut)
+print("Passed stalled DISCONNECT, ignored and terminal abort, and concurrent route restoration.")

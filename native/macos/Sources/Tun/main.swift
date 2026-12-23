@@ -226,8 +226,8 @@ func isGracefulStopping() -> Bool { lifecycle.stopping }
 
 func awaitShutdown() -> Never {
     // The shutdown owner exits the process after restoring routes.
-    _ = DispatchSemaphore(value: 0).wait(timeout: .now() + 5)
-    _exit(1)
+    let done = DispatchSemaphore(value: 0)
+    while true { done.wait() }
 }
 
 func noteDisconnectAck() {
@@ -251,35 +251,37 @@ func gracefulStop(reason: String, notifyPhone: Bool = true) {
     linkLock.lock()
     let cur = activeLink
     linkLock.unlock()
-    if notifyPhone, let aoa = cur as? AoaLink {
-        do {
-            let wrote = try aoa.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
-            logTun("MSG_DISCONNECT wrote \(wrote.bytes) bytes kr=0x\(String(UInt32(bitPattern: wrote.kr), radix: 16))")
-            let deadline = Date().addingTimeInterval(0.15)
-            while Date() < deadline {
-                ackLock.lock()
-                let got = disconnectAcked
-                ackLock.unlock()
-                if got {
-                    logTun("MSG_DISCONNECT_ACK received")
-                    break
+    let clean = HelperShutdown.finish(restore: teardownRoutes, notify: {
+        if notifyPhone, let aoa = cur as? AoaLink {
+            do {
+                let wrote = try aoa.writeFrame(type: SpefiProto.disconnect, id: 0, payload: [], timeoutMs: 250)
+                logTun("MSG_DISCONNECT wrote \(wrote.bytes) bytes kr=0x\(String(UInt32(bitPattern: wrote.kr), radix: 16))")
+                let deadline = DispatchTime.now() + .milliseconds(150)
+                while DispatchTime.now() < deadline {
+                    ackLock.lock()
+                    let got = disconnectAcked
+                    ackLock.unlock()
+                    if got {
+                        logTun("MSG_DISCONNECT_ACK received")
+                        break
+                    }
+                    usleep(4_000)
                 }
-                usleep(4_000)
+            } catch {
+                logTun("MSG_DISCONNECT write failed: \(error)")
             }
-        } catch {
-            logTun("MSG_DISCONNECT write failed: \(error)")
+        } else if notifyPhone, let cur {
+            try? cur.send(type: SpefiProto.disconnect, id: 0, payload: [])
+            logTun("MSG_DISCONNECT sent on non-AOA link")
+            usleep(150_000)
+        } else if notifyPhone {
+            logTun("MSG_DISCONNECT skipped, no active link")
         }
-    } else if notifyPhone, let cur {
-        try? cur.send(type: SpefiProto.disconnect, id: 0, payload: [])
-        logTun("MSG_DISCONNECT sent on non-AOA link")
-        usleep(150_000)
-    } else if notifyPhone {
-        logTun("MSG_DISCONNECT skipped, no active link")
-    }
-    cur?.close()
-    teardownRoutes()
+    }, close: { cur?.close() })
+    if !clean { logTun("forced exit: USB shutdown incomplete after network cleanup") }
     writeStatus(allowDuringShutdown: true)
     try? FileManager.default.removeItem(atPath: pidPath)
+    if !clean { _exit(0) }
     exit(0)
 }
 

@@ -29,6 +29,6 @@ void spefi_aoa_close(SpefiAoa *dev);
  */
 int spefi_aoa_reset(int *kr_out);
 /* >0 bytes, 0 on timeout, <0 on unplug or I/O error. */
-int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms);
-int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms);
-int spefi_aoa_last_kr(SpefiAoa *dev);
+int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms, int *kr_out);
+int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms, int *kr_out);
+int spefi_aoa_abort_write(SpefiAoa *dev);

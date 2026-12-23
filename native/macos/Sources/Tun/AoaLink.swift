@@ -76,13 +76,18 @@ final class AoaLink: RelayLink {
     private var writerStarted = false
     private var writerStopped = false
     private var disconnecting = false
-    private var asyncWriteError: String?
+    private var terminalError: String?
     private var writeLatenciesMs = [Double]()
     private var udpDropCount: UInt32 = 0
 
-    private init(dev: OpaquePointer) { self.dev = dev }
+    private let writeBudgetMs: Int32
 
-    static func connect() throws -> AoaLink {
+    private init(dev: OpaquePointer, writeBudgetMs: Int32) {
+        self.dev = dev
+        self.writeBudgetMs = writeBudgetMs
+    }
+
+    static func connect(dataWriteTimeoutMs: Int32 = AoaLink.dataWriteTimeoutMs) throws -> AoaLink {
         var raw: OpaquePointer?
         var err = [CChar](repeating: 0, count: 512)
         let rc: Int32 = err.withUnsafeMutableBufferPointer { buf in
@@ -98,11 +103,11 @@ final class AoaLink: RelayLink {
             }
             throw AoaConnectError(description: text.isEmpty ? "AOA connect failed" : text, category: category)
         }
-        return AoaLink(dev: raw)
+        return AoaLink(dev: raw, writeBudgetMs: dataWriteTimeoutMs)
     }
 
     // Allow a brief power negotiation to finish without replaying a partial write.
-    static let dataWriteTimeoutMs: Int32 = 1500
+    static let dataWriteTimeoutMs: Int32 = 5000
     static let helloWriteTimeoutMs: Int32 = 450
 
     func hello() throws {
@@ -183,8 +188,15 @@ final class AoaLink: RelayLink {
         return dead
     }
 
-    private func markDead() {
+    private var failure: String {
         queueCond.lock()
+        defer { queueCond.unlock() }
+        return terminalError ?? "USB closed"
+    }
+
+    private func markDead(_ reason: String? = nil) {
+        queueCond.lock()
+        if !dead { terminalError = reason }
         dead = true
         queueCond.broadcast()
         queueCond.unlock()
@@ -213,7 +225,34 @@ final class AoaLink: RelayLink {
         stopAsyncWriter()
         markDead()
         readLock.lock()
-        writeLock.lock()
+        // DISCONNECT gets its normal write/ACK budget before close. readLock
+        // pins dev across cancellation and serializes concurrent close calls.
+        // Retry if cancellation raced submission or a pipe-stall retry.
+        // Stop issuing aborts after 500 ms. Recovery must still wait for
+        // ownership before releasing the handle. Explicit STOP has a separate
+        // process deadline after network cleanup.
+        let abortDeadline = ProcessInfo.processInfo.systemUptime + 0.5
+        var waitSec = 0.025
+        var lastAbortKr: Int32?
+        var abortAttempts = 0
+        while !writeLock.lock(before: Date().addingTimeInterval(waitSec)) {
+            guard let dev, ProcessInfo.processInfo.systemUptime < abortDeadline else {
+                writeLock.lock()
+                break
+            }
+            let kr = spefi_aoa_abort_write(dev)
+            abortAttempts += 1
+            if lastAbortKr != kr {
+                lastAbortKr = kr
+                logTun("USB closing: abort OUT kr=0x\(String(UInt32(bitPattern: kr), radix: 16)) attempt=\(abortAttempts)")
+            }
+            let u = UInt32(bitPattern: kr)
+            if u == 0xe00002c0 || u == 0xe00002cd {
+                writeLock.lock()
+                break
+            }
+            waitSec = min(0.100, waitSec * 2)
+        }
         let current = dev
         dev = nil
         writeLock.unlock()
@@ -253,7 +292,7 @@ final class AoaLink: RelayLink {
         let frame = encodeFrame(type: type, id: id, payload: payload)
         queueCond.lock()
         defer { queueCond.unlock() }
-        if let err = asyncWriteError {
+        if let err = terminalError {
             throw LinkError.message(err)
         }
         if disconnecting && !dead && type == SpefiProto.ping { return }
@@ -284,10 +323,10 @@ final class AoaLink: RelayLink {
             }
             realtimeQueue.append(frame)
         case .bulk:
-            while bulkBytes + frame.count > Self.maxBulkQueueBytes && !writerStopped && !dead && asyncWriteError == nil {
+            while bulkBytes + frame.count > Self.maxBulkQueueBytes && !writerStopped && !dead && terminalError == nil {
                 queueCond.wait()
             }
-            if let err = asyncWriteError { throw LinkError.message(err) }
+            if let err = terminalError { throw LinkError.message(err) }
             if writerStopped || dead { throw LinkError.message("USB closed") }
             bulkQueue.append(frame)
             bulkBytes += frame.count
@@ -343,9 +382,9 @@ final class AoaLink: RelayLink {
             let t0 = DispatchTime.now().uptimeNanoseconds
             do {
                 if let single = directFrame {
-                    try writeRaw(single, count: single.count, timeoutMs: Self.dataWriteTimeoutMs, queued: true)
+                    try writeRaw(single, count: single.count, timeoutMs: writeBudgetMs, queued: true)
                 } else if batchLen > 0 {
-                    try writeRaw(batch, count: batchLen, timeoutMs: Self.dataWriteTimeoutMs, queued: true)
+                    try writeRaw(batch, count: batchLen, timeoutMs: writeBudgetMs, queued: true)
                 }
                 let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
                 queueCond.lock()
@@ -358,7 +397,7 @@ final class AoaLink: RelayLink {
             } catch {
                 queueCond.lock()
                 batchInFlight = false
-                asyncWriteError = "\(error)"
+                if !dead { terminalError = "\(error)" }
                 writerStopped = true
                 queueCond.broadcast()
                 queueCond.unlock()
@@ -431,7 +470,8 @@ final class AoaLink: RelayLink {
 
     @discardableResult
     private func writeRaw(_ bytes: [UInt8], count: Int, timeoutMs: Int32, queued: Bool = false) throws -> (bytes: Int32, kr: Int32) {
-        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
+        let monoDeadline = ProcessInfo.processInfo.systemUptime + Double(timeoutMs) / 1000.0
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         guard writeLock.lock(before: deadline) else { throw LinkError.message("USB writer busy") }
         defer { writeLock.unlock() }
         queueCond.lock()
@@ -440,16 +480,23 @@ final class AoaLink: RelayLink {
         queueCond.unlock()
         if discard { return (0, 0) }
         guard let dev, !closed else { throw LinkError.message("USB closed") }
-        let remaining = deadline.timeIntervalSinceNow * 1000
+        let remaining = (monoDeadline - ProcessInfo.processInfo.systemUptime) * 1000.0
         guard remaining > 0 else { throw LinkError.message("USB write timed out waiting for pipe") }
+        var kr: Int32 = 0
+        let start = DispatchTime.now().uptimeNanoseconds
         let n: Int32 = bytes.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return -1 }
-            return spefi_aoa_write(dev, base, Int32(count), min(timeoutMs, Int32(ceil(remaining))))
+            return spefi_aoa_write(dev, base, Int32(count), min(timeoutMs, Int32(ceil(remaining))), &kr)
         }
-        let kr = spefi_aoa_last_kr(dev)
+        let ms = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
         if n != Int32(count) {
-            markDead()
-            throw USBWriteError(bytes: n, kr: UInt32(bitPattern: kr))
+            let error = USBWriteError(bytes: n, kr: UInt32(bitPattern: kr))
+            markDead(error.description)
+            logTun("\(error) elapsedMs=\(ms) requested=\(count) queued=\(queued)")
+            throw error
+        }
+        if ms >= 250 {
+            logTun("USB slow write elapsedMs=\(ms) bytes=\(n) queued=\(queued)")
         }
         return (bytes: n, kr: kr)
     }
@@ -457,9 +504,9 @@ final class AoaLink: RelayLink {
     func recv() throws -> Frame {
         readLock.lock()
         defer { readLock.unlock() }
-        if isDead { throw LinkError.message("USB unplugged") }
+        if isDead { throw LinkError.message(failure) }
         if let frame = try inbox.takeFrame() { return frame }
-        throw LinkError.message("USB unplugged")
+        throw LinkError.message("USB incomplete frame")
     }
 
     private func pull(timeoutMs: Int32) throws -> Frame? {
@@ -467,7 +514,7 @@ final class AoaLink: RelayLink {
         defer { readLock.unlock() }
         if let frame = try inbox.takeFrame() { return frame }
         if !readChunk(timeoutMs: timeoutMs) { return nil }
-        if isDead { throw LinkError.message("USB unplugged") }
+        if isDead { throw LinkError.message(failure) }
         return try inbox.takeFrame()
     }
 
@@ -477,12 +524,15 @@ final class AoaLink: RelayLink {
             markDead()
             return true
         }
+        var kr: Int32 = 0
         let n: Int32 = readScratch.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress, let dev else { return -1 }
-            return spefi_aoa_read(dev, base, Int32(raw.count), timeoutMs)
+            return spefi_aoa_read(dev, base, Int32(raw.count), timeoutMs, &kr)
         }
         if n < 0 {
-            markDead()
+            let reason = "USB read failed kr=0x\(String(UInt32(bitPattern: kr), radix: 16))"
+            markDead(reason)
+            logTun(reason)
             return true
         }
         if n == 0 { return false }

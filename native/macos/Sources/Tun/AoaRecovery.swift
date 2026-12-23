@@ -188,3 +188,35 @@ final class RouteLifetime<Routes: AnyObject> {
         current = nil
     }
 }
+
+/// Only for explicit process shutdown. Never abandon route restoration.
+/// The USB workers retain their link even if a driver call ignores its timeout.
+enum HelperShutdown {
+    static func finish(restore: @escaping () -> Void, notify: @escaping () -> Void,
+                       close: @escaping () -> Void) -> Bool {
+        let start = DispatchTime.now()
+        let restored = DispatchSemaphore(value: 0)
+        let notified = DispatchSemaphore(value: 0)
+        let usb = DispatchGroup()
+        Thread.detachNewThread {
+            restore()
+            restored.signal()
+        }
+        usb.enter()
+        Thread.detachNewThread {
+            notify()
+            notified.signal()
+            usb.leave()
+        }
+        if notified.wait(timeout: start + .milliseconds(450)) == .timedOut {
+            logTun("Disconnect exceeded 450 ms, closing the link")
+        }
+        usb.enter()
+        Thread.detachNewThread {
+            close()
+            usb.leave()
+        }
+        restored.wait()
+        return usb.wait(timeout: start + .milliseconds(1500)) == .success
+    }
+}

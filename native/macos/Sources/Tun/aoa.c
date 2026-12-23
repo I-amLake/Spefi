@@ -30,7 +30,6 @@ struct SpefiAoa {
     pthread_mutex_t mu;
     int refs;
     int closed;
-    int last_kr;
 };
 
 /* refs starts at 1 for the owner. In-flight read/write take another ref so
@@ -489,7 +488,8 @@ void spefi_aoa_close(SpefiAoa *dev) {
     release_aoa(dev);
 }
 
-int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms) {
+int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms, int *kr_out) {
+    if (kr_out != NULL) *kr_out = kIOReturnNotOpen;
     if (dev == NULL || cap <= 0) return -1;
     pthread_mutex_lock(&dev->mu);
     if (dev->closed || dev->intf == NULL) {
@@ -515,17 +515,18 @@ int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms) {
             kr = kIOUSBTransactionTimeout;
         }
     }
+    if (kr_out != NULL) *kr_out = (int)kr;
     release_aoa(dev);
     if (kr == kIOReturnSuccess) return (int)size;
     if (kr == kIOReturnTimeout || kr == kIOUSBTransactionTimeout) return 0;
     return -1;
 }
 
-int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
+int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms, int *kr_out) {
+    if (kr_out != NULL) *kr_out = kIOReturnNotOpen;
     if (dev == NULL || len < 0) return -1;
     pthread_mutex_lock(&dev->mu);
     if (dev->closed || dev->intf == NULL) {
-        if (dev != NULL) dev->last_kr = -1;
         pthread_mutex_unlock(&dev->mu);
         return -1;
     }
@@ -559,18 +560,24 @@ int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
             kr = kIOUSBTransactionTimeout;
         }
     }
-    pthread_mutex_lock(&dev->mu);
-    dev->last_kr = (int)kr;
-    pthread_mutex_unlock(&dev->mu);
+    if (kr_out != NULL) *kr_out = (int)kr;
     release_aoa(dev);
     if (kr != kIOReturnSuccess) return -1;
     return len;
 }
 
-int spefi_aoa_last_kr(SpefiAoa *dev) {
-    if (dev == NULL) return -1;
+int spefi_aoa_abort_write(SpefiAoa *dev) {
+    if (dev == NULL) return (int)kIOReturnBadArgument;
     pthread_mutex_lock(&dev->mu);
-    int kr = dev->last_kr;
+    if (dev->closed || dev->intf == NULL) {
+        pthread_mutex_unlock(&dev->mu);
+        return (int)kIOReturnNotOpen;
+    }
+    IOUSBInterfaceInterface500 **intf = dev->intf;
+    UInt8 pipe = dev->out_pipe;
+    dev->refs++;
     pthread_mutex_unlock(&dev->mu);
-    return kr;
+    IOReturn kr = (*intf)->AbortPipe(intf, pipe);
+    release_aoa(dev);
+    return (int)kr;
 }

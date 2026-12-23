@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "4.05",
+    title: "More Time for USB Stalls, Faster Disconnect Cleanup",
+    platforms: ["macOS"],
+    concise: [
+      "Spefi waits up to 5 seconds for a stalled USB write before reconnecting",
+      "Disconnect starts restoring Mac routes and DNS while Spefi contacts the phone",
+      "USB diagnostics now distinguish read failures from write failures",
+    ],
+    detailed:
+      "A brief pause can now clear without restarting the tether if the phone stays connected. The initial handshake still uses a short timeout. If the phone disappears from USB, the existing six-second recovery window still applies. Android 4.03 remains compatible.",
+  },
+  {
     version: "4.04",
     title: "Faster Recovery After USB Power Interruptions",
     platforms: ["macOS"],
