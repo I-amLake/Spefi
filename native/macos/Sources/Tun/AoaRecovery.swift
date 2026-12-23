@@ -8,8 +8,22 @@ struct AoaRecovery {
 
     private var handshakeFailures = 0
     private var scanFailures = 0
+    private var fastUntil: TimeInterval = 0
+    private var drops: [TimeInterval] = []
     private var resetPending = false
     private var lastReset: TimeInterval?
+    static let routeGrace: TimeInterval = 6
+    static let quickScan: TimeInterval = 0.175
+
+    mutating func unexpectedDrop(now: TimeInterval) {
+        scanFailures = 0
+        fastUntil = now + 3
+        drops = Array(drops.suffix(2)) + [now]
+    }
+
+    func frequentDrops(now: TimeInterval) -> Bool {
+        drops.count == 3 && now - drops[0] <= 90
+    }
 
     mutating func requestReset() {
         resetPending = true
@@ -31,7 +45,8 @@ struct AoaRecovery {
         }
     }
 
-    mutating func failedScan() -> TimeInterval {
+    mutating func failedScan(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
+        if now < fastUntil { return Self.quickScan }
         scanFailures = min(4, scanFailures + 1)
         return min(3.0, 0.8 * Double(scanFailures))
     }
@@ -45,16 +60,22 @@ struct AoaRecovery {
         return retryDelay
     }
 
-    mutating func failedHandshake(quick: Bool = false) -> TimeInterval {
+    mutating func failedHandshake(quick: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
         scanFailures = 0
         handshakeFailures = min(2, handshakeFailures + 1)
         if quick || handshakeFailures >= 2 {
             requestReset()
         }
+        // The device may disappear again during HELLO. Give the first retry
+        // a chance to complete before the held routes expire, without a reset storm.
+        if !quick, handshakeFailures == 1, fastUntil > 0, let drop = drops.last, now - drop < Self.routeGrace {
+            return Self.quickScan
+        }
         return quick ? 0.6 : 1.0
     }
 
     mutating func connected() {
+        fastUntil = 0
         handshakeFailures = 0
         scanFailures = 0
         resetPending = false
@@ -104,4 +125,66 @@ final class HelperState {
 
     func retire() { lock.withLock { eligible = false; pending = false } }
     func beginStop() { lock.withLock { terminal = true; eligible = false; pending = false } }
+}
+
+/// Owns one set of routes across short interruptions. The timer runs on a
+/// separate queue because USB discovery and HELLO may block the helper loop.
+/// Restore and install are serialized so a late restore cannot erase new DNS.
+final class RouteLifetime<Routes: AnyObject> {
+    private let lock = NSLock()
+    private var current: Routes?
+    private var deadline: DispatchTime?
+    private var expiry: DispatchWorkItem?
+    private var generation = 0
+    private let restore: (Routes) -> Void
+
+    init(restore: @escaping (Routes) -> Void) { self.restore = restore }
+
+    func acquire(stopping: () -> Bool, create: () throws -> Routes) throws -> (Routes, Bool) {
+        try lock.withLock {
+            guard !stopping() else { throw LinkError.message("Stopping") }
+            if let current, let deadline, DispatchTime.now() < deadline {
+                cancelLocked()
+                return (current, true)
+            }
+            restoreLocked()
+            guard !stopping() else { throw LinkError.message("Stopping") }
+            let routes = try create()
+            current = routes
+            return (routes, false)
+        }
+    }
+
+    func hold(until deadline: DispatchTime) {
+        lock.withLock {
+            guard current != nil, self.deadline == nil else { return }
+            self.deadline = deadline
+            let token = generation
+            let item = DispatchWorkItem { [weak self] in self?.expire(token) }
+            expiry = item
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: item)
+        }
+    }
+
+    private func expire(_ token: Int) {
+        lock.withLock {
+            guard token == generation, deadline != nil else { return }
+            restoreLocked()
+        }
+    }
+
+    func teardown() { lock.withLock { restoreLocked() } }
+
+    private func cancelLocked() {
+        generation &+= 1
+        expiry?.cancel()
+        expiry = nil
+        deadline = nil
+    }
+
+    private func restoreLocked() {
+        cancelLocked()
+        if let current { restore(current) }
+        current = nil
+    }
 }

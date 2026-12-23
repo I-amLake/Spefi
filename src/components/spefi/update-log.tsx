@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "4.04",
+    title: "Faster Recovery After USB Power Interruptions",
+    platforms: ["macOS"],
+    concise: [
+      "Keep your phone’s charging limit on while Spefi recovers from short USB interruptions",
+      "The Mac holds routes and DNS for up to 6 seconds while it looks for the phone",
+      "Disconnect still restores normal networking immediately",
+    ],
+    detailed:
+      "Spefi gives brief USB writes more time to finish and checks for the phone every 175 ms during the first three seconds of recovery. When USB returns in time, Spefi reuses the Mac tunnel and resets interrupted TCP connections so apps can retry. Longer outages restore normal networking. Android 4.03 remains compatible.",
+  },
+  {
     version: "4.03",
     title: "Restart Without Reconnecting USB",
     platforms: ["macOS", "Android"],

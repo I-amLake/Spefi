@@ -121,7 +121,8 @@ final class NatEngine {
     let blockQuic: Bool
     var onOutgoingPacket: ((UInt8, [UInt8]) -> Void)?
     var onDnsConfig: ((String, [String]) -> Void)?
-    private(set) var linkDead = false
+    private var pumpEnded = false
+    var linkDead: Bool { lock.withLock { pumpEnded } }
     private(set) var lastError = ""
     private(set) var lastPong = Date()
     private(set) var sawPong = false
@@ -244,14 +245,20 @@ final class NatEngine {
 
     // The pump must have exited before the caller drains the previous session.
     func retireFlows() -> UInt32 {
+        let (next, packets) = drainFlows()
+        for (family, packet) in packets { onOutgoingPacket?(family, packet) }
+        return next
+    }
+
+    // Keep only the small resets while waiting for USB, never the flow buffers.
+    func drainFlows() -> (UInt32, [(UInt8, [UInt8])]) {
         lock.lock()
         let resets = flows.values.filter { !$0.udp }.map { ($0.key.af, rstPacket($0)) }
         flows.removeAll()
         byId.removeAll()
         let next = nextId
         lock.unlock()
-        for (family, packet) in resets { onOutgoingPacket?(family, packet) }
-        return next
+        return (next, resets)
     }
 
     func requestStop() {
@@ -310,7 +317,7 @@ final class NatEngine {
                 break
             }
         }
-        linkDead = true
+        lock.withLock { pumpEnded = true }
     }
 
     private func isStopped() -> Bool {

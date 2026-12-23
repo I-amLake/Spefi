@@ -240,6 +240,7 @@ final class AppModel: ObservableObject {
     private var updateDownload: URL?
     @Published var flows = 0
     @Published var ifaceName = "—"
+    @Published private(set) var frequentUsbDrops = false
     @Published var carrierName = "—"
     @Published var recvPct = 0
     @Published var recvMbps = 0.0
@@ -429,6 +430,7 @@ final class AppModel: ObservableObject {
     }
 
     private func clearLink() {
+        frequentUsbDrops = false
         up = false
         phoneLinked = false
         flows = 0
@@ -690,6 +692,7 @@ final class AppModel: ObservableObject {
         self.phoneLinked = state == "up" && (json["phoneLinked"] as? Bool ?? true)
         let modified = try? statusURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         usbRttMs = phoneLinked && (modified?.timeIntervalSinceNow ?? -5) > -5 ? json["usbRttMs"] as? Double : nil
+        frequentUsbDrops = json["frequentUsbDrops"] as? Bool ?? false
         recoveringUSB = state == "reconnecting" || state == "connecting"
         restartGeneration = json["fastRestart"] as? Bool == true ? json["sessionGen"] as? Int : nil
         if pendingRefresh == nil && (phoneLinked || state == "error") { restarting = false }

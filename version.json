@@ -1,10 +1,10 @@
 {
-  "version": "4.03",
+  "version": "4.04",
   "macos": {
-    "version": "4.03",
-    "build": 403,
+    "version": "4.04",
+    "build": 404,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Restart Tether can keep a healthy USB connection open with Android 4.03. Improved USB recovery and reconnect guidance."
+    "notes": "Keeps Mac routes and DNS in place for up to 6 seconds during short USB interruptions. Faster recovery after charging pauses."
   },
   "android": {
     "version": "4.03",

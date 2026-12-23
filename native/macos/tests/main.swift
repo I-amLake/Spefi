@@ -52,6 +52,7 @@ try link.send(type: SpefiProto.ping, id: 0, payload: [], priority: .control)
 precondition(started.wait(timeout: .now() + 3) == .success)
 try link.send(type: SpefiProto.tcpData, id: 10, payload: [1,2,3], priority: .bulk)
 try link.send(type: SpefiProto.tcpClose, id: 10, payload: [0], priority: .control)
+precondition(lastWriteTimeoutMs > 1000 && lastWriteTimeoutMs <= 1500)
 release.signal()
 precondition(sent.wait(timeout: .now() + 3) == .success)
 link.close()
@@ -112,6 +113,59 @@ for extended in [false, true] {
     precondition(telemetry.phoneUdpRt == (extended ? 9 : 0))
 }
 print("Passed TCP ordering, UDP demotion and DNS priority, split framing, IPv6 DNS, and legacy/extended PONG.")
+
+// A fast burst starts only after a real drop and does not spend the normal backoff.
+var bounce = AoaRecovery()
+bounce.unexpectedDrop(now: 100)
+for now in [100.0, 100.175, 101.5, 102.999] {
+    precondition(bounce.failedScan(now: now) == 0.175)
+}
+precondition(bounce.failedScan(now: 103) == 0.8)
+precondition(bounce.failedScan(now: 104) == 1.6)
+precondition(bounce.failedHandshake(now: 105) == 0.175)
+precondition(bounce.failedHandshake(now: 105.2) == 1)
+bounce.unexpectedDrop(now: 120)
+bounce.connected()
+precondition(bounce.failedScan(now: 121) == 0.8)
+precondition(!bounce.frequentDrops(now: 121))
+bounce.unexpectedDrop(now: 140)
+precondition(bounce.frequentDrops(now: 190) && !bounce.frequentDrops(now: 190.01))
+
+// A timer can expire even while the discovery thread is blocked. Neither
+// a cancelled timer nor a repeated teardown may restore a newer session.
+final class FakeRoutes {
+    let restored = DispatchSemaphore(value: 0)
+}
+let lifetime = RouteLifetime<FakeRoutes> { $0.restored.signal() }
+func acquireTestRoutes() throws -> (FakeRoutes, Bool) {
+    try lifetime.acquire(stopping: { false }, create: FakeRoutes.init)
+}
+let (initial, wasHeld) = try acquireTestRoutes()
+precondition(!wasHeld)
+lifetime.hold(until: .now() + 0.20)
+let (again, reused) = try acquireTestRoutes()
+precondition(reused && initial === again)
+lifetime.hold(until: .now() + 2)
+precondition(initial.restored.wait(timeout: .now() + 0.30) == .timedOut)
+lifetime.teardown()
+lifetime.teardown()
+precondition(initial.restored.wait(timeout: .now()) == .success)
+precondition(initial.restored.wait(timeout: .now()) == .timedOut)
+let (blocked, _) = try acquireTestRoutes()
+lifetime.hold(until: .now() + 0.05)
+precondition(blocked.restored.wait(timeout: .now() + 2) == .success)
+let (fresh, reusedExpired) = try acquireTestRoutes()
+precondition(!reusedExpired && fresh !== blocked)
+lifetime.hold(until: .now() - 1)
+let (late, lateReuse) = try acquireTestRoutes()
+precondition(!lateReuse && late !== fresh)
+do {
+    _ = try lifetime.acquire(stopping: { true }, create: FakeRoutes.init)
+    preconditionFailure("shutdown admitted a new route installation")
+} catch {}
+lifetime.teardown()
+precondition(late.restored.wait(timeout: .now()) == .success)
+print("Passed fast post-drop scan policy, repeated-drop hint, route reuse, expiry and immediate cleanup.")
 
 // 1. Missing USB devices back off (0.8 -> 1.6 -> 2.4 -> 3.0s) without ever requesting a reset.
 var recovery = AoaRecovery()
@@ -386,8 +440,12 @@ for v6 in [false, true] {
         engine.ingest(ip: syn)
         engine.ingest(ip: udp)
         engine.pauseForRestart()
-        let next = engine.retireFlows()
-        precondition(engine.flowCount == 0 && next == 5 && replies.last == 6)
+        let before = replies.count
+        let (next, resets) = engine.drainFlows()
+        precondition(engine.flowCount == 0 && next == 5 && replies.count == before)
+        precondition(resets.count == 1 && resets[0].1[h+13] == 0x14)
+        engine.onOutgoingPacket?(resets[0].0, resets[0].1)
+        precondition(replies.last == 6)
         let fresh = NatEngine(link: link, initialFlowId: next)
         fresh.ingest(ip: udp)
         precondition(link.opens.last == next)

@@ -101,6 +101,8 @@ final class AoaLink: RelayLink {
         return AoaLink(dev: raw)
     }
 
+    // Allow a brief power negotiation to finish without replaying a partial write.
+    static let dataWriteTimeoutMs: Int32 = 1500
     static let helloWriteTimeoutMs: Int32 = 450
 
     func hello() throws {
@@ -341,9 +343,9 @@ final class AoaLink: RelayLink {
             let t0 = DispatchTime.now().uptimeNanoseconds
             do {
                 if let single = directFrame {
-                    try writeRaw(single, count: single.count, timeoutMs: 1000, queued: true)
+                    try writeRaw(single, count: single.count, timeoutMs: Self.dataWriteTimeoutMs, queued: true)
                 } else if batchLen > 0 {
-                    try writeRaw(batch, count: batchLen, timeoutMs: 1000, queued: true)
+                    try writeRaw(batch, count: batchLen, timeoutMs: Self.dataWriteTimeoutMs, queued: true)
                 }
                 let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
                 queueCond.lock()

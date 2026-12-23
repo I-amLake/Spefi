@@ -404,7 +404,11 @@ int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
             set_err(err, err_len, "Waiting for an Android USB data connection. Unlock the phone and check the cable.");
             return 1;
         }
-        for (int i = 0; i < 160 && dev == NULL; i++) {
+        // A power renegotiation can interrupt the switch. Return to discovery
+        // within four seconds, including time spent scanning the registry.
+        const int64_t switch_start = monotonic_ms();
+        for (int i = 0; i < 80 && dev == NULL; i++) {
+            if (switch_start && monotonic_ms() - switch_start >= 4000) break;
             usleep(50000);
             dev = find_accessory_device(&seen, &open_kr, NULL, NULL);
         }

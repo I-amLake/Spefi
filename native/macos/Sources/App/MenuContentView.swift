@@ -164,6 +164,10 @@ struct MenuContentView: View {
                     } else {
                         idle.modifier(Shake(animatableData: ui.shake))
                     }
+                    if model.frequentUsbDrops {
+                        Text("USB keeps disconnecting. Try a USB-A to USB-C data cable if available.")
+                            .font(caption).foregroundStyle(c.muted).fixedSize(horizontal: false, vertical: true)
+                    }
                     action
                 }
             }.padding(14)

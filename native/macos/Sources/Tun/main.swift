@@ -82,6 +82,7 @@ func logTun(_ msg: String) {
     BoundedLog.append("[\(ts)] \(msg)", path: "/tmp/spefi-tun.log", limit: 200_000)
 }
 
+var recovery = AoaRecovery()
 var state = "starting"
 var detail = "starting relay"
 var ifname = ""
@@ -105,6 +106,7 @@ func writeStatus(allowDuringShutdown: Bool = false) {
         """)
         return
     }
+    let frequent = recovery.frequentDrops(now: ProcessInfo.processInfo.systemUptime)
     let generation = lifecycle.generation
     let fast = lifecycle.canRestart ? "true" : "false"
     let flows = engineBox?.flowCount ?? 0
@@ -121,7 +123,7 @@ func writeStatus(allowDuringShutdown: Bool = false) {
     let rttStr = rtt.map { String($0) } ?? "null"
     let linkedStr = phoneLinked ? "true" : "false"
     let json = """
-    {"launchId":"\(launchId)","sessionGen":\(generation),"fastRestart":\(fast),"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"usbRttMs":\(rttStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
+    {"launchId":"\(launchId)","sessionGen":\(generation),"frequentUsbDrops":\(frequent),"fastRestart":\(fast),"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"usbRttMs":\(rttStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
     """
     storeStatus(json)
 }
@@ -198,25 +200,23 @@ func controlLoop(_ fd: Int32) {
     close(fd)
 }
 
-let routeLock = NSLock()
-var keeper: RouteKeeper?
+let routeLifetime = RouteLifetime<RouteKeeper> { $0.restore() }
+let dnsQueue = DispatchQueue(label: "dev.spefi.dns")
 
-func installRoutes() throws -> RouteKeeper {
-    routeLock.lock()
-    defer { routeLock.unlock() }
-    guard !isGracefulStopping() else { throw LinkError.message("Stopping") }
-    let routes = RouteKeeper(tunnel: try Utun.open(), dnsMode: dnsMode)
-    keeper = routes
-    try routes.install()
-    return routes
+func installRoutes() throws -> (RouteKeeper, Bool) {
+    try routeLifetime.acquire(stopping: isGracefulStopping) {
+        let routes = RouteKeeper(tunnel: try Utun.open(), dnsMode: dnsMode)
+        do {
+            try routes.install()
+            return routes
+        } catch {
+            routes.restore()
+            throw error
+        }
+    }
 }
 
-func teardownRoutes() {
-    routeLock.lock()
-    defer { routeLock.unlock() }
-    keeper?.restore()
-    keeper = nil
-}
+func teardownRoutes() { routeLifetime.teardown() }
 
 let stopLock = NSLock()
 var stopStarted = false
@@ -296,16 +296,21 @@ let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQ
 intSource.setEventHandler { gracefulStop(reason: "SIGINT") }
 intSource.resume()
 
-var recovery = AoaRecovery()
 logTun("spefi-tun started (useAdb=\(useAdb), resetOnStart=\(resetOnStart))")
 try? "\(getpid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
 chmod(pidPath, 0o644)
 Thread { controlLoop(controlFD) }.start()
 
+enum SessionExit {
+    case refresh(UInt32)
+    case interrupted(UInt32, [(UInt8, [UInt8])])
+    case closed
+}
+
 // Only this loop consumes utun packets. A new reader can start only after
 // its predecessor exits and a fresh HELLO nonce has been acknowledged.
 func runSession(_ link: RelayLink, _ routes: RouteKeeper, _ firstID: UInt32,
-                _ dnsQueue: DispatchQueue) -> UInt32? {
+                _ dnsQueue: DispatchQueue) -> SessionExit {
     let utun = routes.tunnel
     ifname = utun.name
     let engine = NatEngine(link: link, blockQuic: blockQuic, initialFlowId: firstID)
@@ -344,8 +349,10 @@ func runSession(_ link: RelayLink, _ routes: RouteKeeper, _ firstID: UInt32,
     var maxUtunGapMs = 0.0
     let isoFormatter = ISO8601DateFormatter()
 
+    var transportFailure = true
     while stopFlag == 0 && !engine.linkDead {
         if lifecycle.takeRestart(), let usb = link as? AoaLink {
+            transportFailure = false
             state = "restarting"
             phoneLinked = false
             detail = "Restarting USB session…"
@@ -359,7 +366,7 @@ func runSession(_ link: RelayLink, _ routes: RouteKeeper, _ firstID: UInt32,
                 do {
                     try usb.restartSession()
                     logTun("USB session refreshed without re-enumeration")
-                    return next
+                    return .refresh(next)
                 } catch {
                     logTun("Session refresh failed: \(error)")
                 }
@@ -375,6 +382,7 @@ func runSession(_ link: RelayLink, _ routes: RouteKeeper, _ firstID: UInt32,
             }
         } catch {
             if !isGracefulStopping() {
+                transportFailure = false
                 logTun("drop: \(error)")
             }
             break
@@ -384,6 +392,7 @@ func runSession(_ link: RelayLink, _ routes: RouteKeeper, _ firstID: UInt32,
         let quiet = now.timeIntervalSince(engine.lastPong)
         let missed = engine.sawPong ? quiet > 30 : now.timeIntervalSince(upSince) > 30
         if missed && !isGracefulStopping() {
+            transportFailure = false
             detail = "keepalive missed, reconnecting"
             logTun("drop: keepalive missed (sawPong=\(engine.sawPong), quiet=\(Int(quiet))s, flows=\(engine.flowCount))")
             engine.requestStop()
@@ -441,13 +450,26 @@ func runSession(_ link: RelayLink, _ routes: RouteKeeper, _ firstID: UInt32,
         awaitShutdown()
     }
     lifecycle.retire()
+    let hold = transportFailure && link is AoaLink && engine.linkDead
+    if hold {
+        // Arm before closing USB. Discovery and native writes can block longer
+        // than the grace period, and must never delay returning to Wi-Fi.
+        routeLifetime.hold(until: .now() + AoaRecovery.routeGrace)
+        recovery.unexpectedDrop(now: ProcessInfo.processInfo.systemUptime)
+        logTun("USB interrupted, holding \(utun.name) for up to 6 s")
+    }
     engine.requestStop()
     let joinDeadline = Date().addingTimeInterval(2.0)
     while !pump.isFinished && Date() < joinDeadline { Thread.sleep(forTimeInterval: 0.01) }
     if engine.linkDead { logTun("drop: linkDead (flows=\(engine.flowCount), err=\(engine.lastError))") }
-    return nil
+    if hold && pump.isFinished {
+        let (next, resets) = engine.drainFlows()
+        return .interrupted(next, resets)
+    }
+    return .closed
 }
 
+var interrupted: (next: UInt32, resets: [(UInt8, [UInt8])])?
 while stopFlag == 0 {
     state = "connecting"
     recvPct = 0
@@ -548,9 +570,13 @@ while stopFlag == 0 {
                 } else {
                     delay = recovery.failedScan()
                 }
-                detail = "\(error)"
-                logTun("connect failed: \(error)")
-                writeStatus()
+                // Avoid identical status-file writes and log churn during fast scans.
+                let message = "\(error)"
+                if detail != message || delay > AoaRecovery.quickScan {
+                    detail = message
+                    logTun("connect failed: \(error)")
+                    writeStatus()
+                }
                 Thread.sleep(forTimeInterval: delay)
             }
         }
@@ -558,8 +584,9 @@ while stopFlag == 0 {
     guard let link, stopFlag == 0 else { break }
 
     let routes: RouteKeeper
+    let reused: Bool
     do {
-        routes = try installRoutes()
+        (routes, reused) = try installRoutes()
     } catch {
         link.close()
         if isGracefulStopping() { break }
@@ -572,12 +599,29 @@ while stopFlag == 0 {
 
     if isGracefulStopping() { awaitShutdown() }
     var firstID: UInt32 = 1
-    let dnsQueue = DispatchQueue(label: "dev.spefi.dns")
-    while let next = runSession(link, routes, firstID, dnsQueue) {
-        firstID = next
-        if isGracefulStopping() { awaitShutdown() }
+    if reused, let previous = interrupted {
+        firstID = previous.next
+        // Only the original tunnel may receive resets for the retired TCP flows.
+        for (_, packet) in previous.resets {
+            if isGracefulStopping() { awaitShutdown() }
+            try? routes.tunnel.writePacket(ip: packet)
+        }
+        logTun("USB returned, reused \(routes.tunnel.name) and retired \(previous.resets.count) TCP flows")
     }
-    teardownRoutes()
+    interrupted = nil
+    sessions: while !isGracefulStopping() {
+        switch runSession(link, routes, firstID, dnsQueue) {
+        case .refresh(let next):
+            firstID = next
+        case .interrupted(let next, let resets):
+            interrupted = (next, resets)
+            break sessions
+        case .closed:
+            teardownRoutes()
+            break sessions
+        }
+    }
+    if isGracefulStopping() { awaitShutdown() }
     engineBox = nil
     ifname = ""
     phoneLinked = false
@@ -589,9 +633,9 @@ while stopFlag == 0 {
     recvMbps = 0.0
     recovery.requestReset()
     state = "reconnecting"
-    detail = "relay dropped, routes removed until it returns"
+    detail = interrupted == nil ? "Relay dropped. Routes removed until it returns." : "USB interrupted. Reconnecting…"
     writeStatus()
-    Thread.sleep(forTimeInterval: 0.4)
+    if interrupted == nil { Thread.sleep(forTimeInterval: 0.4) }
 }
 
 phoneLinked = false
