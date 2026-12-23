@@ -190,6 +190,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = FeedbackAudio.STREAM
         if (Build.VERSION.SDK_INT >= 31) {
             splashScreen.setOnExitAnimationListener {
                 it.remove()

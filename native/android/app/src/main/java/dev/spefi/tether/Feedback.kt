@@ -21,7 +21,7 @@ internal class Feedback(private val context: Context, private val prefs: SharedP
         try {
             val player = SoundPool.Builder().setMaxStreams(1)
                 .setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setUsage(FeedbackAudio.USAGE)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                 .build()
             pool = player
@@ -50,7 +50,8 @@ internal class Feedback(private val context: Context, private val prefs: SharedP
         try {
             if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL ||
                 audio.mode != AudioManager.MODE_NORMAL || audio.isMusicActive ||
-                audio.getStreamVolume(AudioManager.STREAM_SYSTEM) == 0) return
+                !FeedbackAudio.audible(audio.getStreamVolume(FeedbackAudio.STREAM),
+                    audio.isStreamMute(FeedbackAudio.STREAM))) return
             stream = player.play(id, 1f, 1f, 1, 0, 1f)
         } catch (_: RuntimeException) { /* No audio on this device. */ }
     }
@@ -66,4 +67,11 @@ internal class Feedback(private val context: Context, private val prefs: SharedP
             else -> HapticFeedbackConstants.KEYBOARD_TAP
         })
     }
+}
+
+internal object FeedbackAudio {
+    const val USAGE = AudioAttributes.USAGE_MEDIA
+    const val STREAM = AudioManager.STREAM_MUSIC
+
+    fun audible(volume: Int, muted: Boolean) = volume > 0 && !muted
 }

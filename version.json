@@ -7,9 +7,9 @@
     "notes": "Retries the USB handshake every 350 ms while Android opens the connection and keeps the reset cooldown."
   },
   "android": {
-    "version": "4.01",
-    "versionCode": 401,
+    "version": "4.02",
+    "versionCode": 402,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Removes the oversized startup logo, moves Background running below Sharing and checks for USB more frequently while waiting."
+    "notes": "Sound effects follow media volume and stay silent when media is muted."
   }
 }
