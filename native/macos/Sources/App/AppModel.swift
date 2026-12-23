@@ -255,13 +255,16 @@ final class AppModel: ObservableObject {
     @Published var authError: String? = nil
 
     var canRestart: Bool {
-        up && !busy && phoneLinked
+        up && !busy && phoneLinked && !restarting
     }
 
     private var adbURL: URL?
     private var forwardTimer: Timer?
     private var statusTimer: Timer?
     private var helper: Process?
+    private var recoveringUSB = false
+    private var restartGeneration: Int?
+    private var pendingRefresh: UUID?
     private var pendingResetAfterAuth = false
 
     @Published private(set) var restarting = false
@@ -276,15 +279,18 @@ final class AppModel: ObservableObject {
     private let commandQueue = DispatchQueue(label: "dev.spefi.commands")
     private let helperCommand: URL
     private let statusURL: URL
+    private let restartCommand: @Sendable (String) -> Bool
     private let stopCommand: @Sendable () -> Void
     private let authMode: @Sendable () -> AuthPersistence?
 
     init(helperCommand: URL = URL(fileURLWithPath: "/usr/bin/sudo"),
          statusURL: URL = URL(fileURLWithPath: "/tmp/spefi-status.json"),
+         restart: (@Sendable (String) -> Bool)? = nil,
          stop: (@Sendable () -> Void)? = nil,
          auth: (@Sendable () -> AuthPersistence?)? = nil) {
         self.helperCommand = helperCommand
         self.statusURL = statusURL
+        self.restartCommand = restart ?? { AppModel.control("RESTART \($0)") }
         self.stopCommand = stop ?? { AppModel.requestGracefulStop() }
         self.authMode = auth ?? { HelperAuth.currentValidMode() }
         let lookup = authMode
@@ -327,6 +333,8 @@ final class AppModel: ObservableObject {
 
     private func beginLaunch(reset: Bool) {
         let id = UUID().uuidString
+        restartGeneration = nil
+        pendingRefresh = nil
         activeLaunchId = id
         busy = true
         pendingResetAfterAuth = reset
@@ -335,7 +343,37 @@ final class AppModel: ObservableObject {
 
     func restart() {
         guard canRestart else { return }
-        stop(restart: true)
+        guard let id = activeLaunchId, let generation = restartGeneration, !adbFallback else {
+            stop(restart: true)
+            return
+        }
+        let request = UUID()
+        pendingRefresh = request
+        restarting = true
+        detail = "Restarting USB session…"
+        Task {
+            let send = restartCommand
+            let accepted = await Task.detached { send(id) }.value
+            let deadline = ProcessInfo.processInfo.systemUptime + 3.5
+            while accepted && pendingRefresh == request && activeLaunchId == id &&
+                    ProcessInfo.processInfo.systemUptime < deadline {
+                readStatus(id: id)
+                // Once recovery has begun, leave its reset cooldown intact.
+                if recoveringUSB {
+                    pendingRefresh = nil
+                    return
+                }
+                if phoneLinked, let current = restartGeneration, current > generation {
+                    pendingRefresh = nil
+                    restarting = false
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard pendingRefresh == request, activeLaunchId == id, !quitting else { return }
+            pendingRefresh = nil
+            stop(restart: true)
+        }
     }
 
     func submitPassword() {
@@ -410,6 +448,7 @@ final class AppModel: ObservableObject {
 
     private func stop(restart: Bool) {
         guard stopping == nil else { return }
+        pendingRefresh = nil
         let retiring = helper
         let adb = adbFallback ? adbURL : nil
         let signal = stopCommand
@@ -651,7 +690,9 @@ final class AppModel: ObservableObject {
         self.phoneLinked = state == "up" && (json["phoneLinked"] as? Bool ?? true)
         let modified = try? statusURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         usbRttMs = phoneLinked && (modified?.timeIntervalSinceNow ?? -5) > -5 ? json["usbRttMs"] as? Double : nil
-        if phoneLinked || state == "error" { restarting = false }
+        recoveringUSB = state == "reconnecting" || state == "connecting"
+        restartGeneration = json["fastRestart"] as? Bool == true ? json["sessionGen"] as? Int : nil
+        if pendingRefresh == nil && (phoneLinked || state == "error") { restarting = false }
         self.recvPct = json["recvPct"] as? Int ?? 0
         self.recvMbps = json["recvMbps"] as? Double ?? 0.0
         if let name = json["ifname"] as? String, !name.isEmpty, state == "up" {
@@ -711,6 +752,7 @@ final class AppModel: ObservableObject {
     }
 
     nonisolated private static func requestGracefulStop() {
+        if control("STOP") { return }
         if HelperAuth.installedHelperMatchesBundle() {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
@@ -721,15 +763,19 @@ final class AppModel: ObservableObject {
                 try proc.run()
                 proc.waitUntilExit()
             } catch {
-                // The local control socket below also works without sudo.
+                // The socket was already tried. The caller checks for a live helper.
             }
         }
-        sendStopSignal()
     }
 
-    nonisolated private static func sendStopSignal() {
+    nonisolated private static func sendStopSignal() { _ = control("STOP") }
+
+    nonisolated private static func control(_ command: String) -> Bool {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        if fd < 0 { return }
+        if fd < 0 { return false }
+        defer { close(fd) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: 0, tv_usec: 300_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var addr = sockaddr_in()
@@ -742,17 +788,12 @@ final class AppModel: ObservableObject {
                 Darwin.connect(fd, sap, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        if rc == 0 {
-            let bytes = Array("STOP\n".utf8)
-            bytes.withUnsafeBytes { raw in
-                if let base = raw.baseAddress { _ = Darwin.write(fd, base, raw.count) }
-            }
-            var ack = [UInt8](repeating: 0, count: 16)
-            ack.withUnsafeMutableBytes { raw in
-                if let base = raw.baseAddress { _ = Darwin.read(fd, base, raw.count) }
-            }
-        }
-        close(fd)
+        guard rc == 0 else { return false }
+        let bytes = Array((command + "\n").utf8)
+        guard bytes.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress!, $0.count) }) == bytes.count else { return false }
+        var ack = [UInt8](repeating: 0, count: 3)
+        let count = ack.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress!, $0.count, MSG_WAITALL) }
+        return count == 3 && ack == Array("OK\n".utf8)
     }
 
     private func resolveAdb() async throws -> URL {

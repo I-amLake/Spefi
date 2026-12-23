@@ -1,15 +1,15 @@
 {
-  "version": "4.01",
+  "version": "4.03",
   "macos": {
-    "version": "4.01",
-    "build": 401,
+    "version": "4.03",
+    "build": 403,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.dmg",
-    "notes": "Retries the USB handshake every 350 ms while Android opens the connection and keeps the reset cooldown."
+    "notes": "Restart Tether can keep a healthy USB connection open with Android 4.03. Improved USB recovery and reconnect guidance."
   },
   "android": {
-    "version": "4.02",
-    "versionCode": 402,
+    "version": "4.03",
+    "versionCode": 403,
     "downloadUrl": "https://spefi.pages.dev/downloads/Spefi.apk",
-    "notes": "Sound effects follow media volume and stay silent when media is muted."
+    "notes": "Supports in-place USB restarts and keeps old connections from interfering with a new session."
   }
 }

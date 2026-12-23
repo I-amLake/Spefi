@@ -70,6 +70,9 @@ final class AoaLink: RelayLink {
     private var bulkQueue = [[UInt8]]()
     private var bulkHead = 0
     private var bulkBytes = 0
+    private var batchInFlight = false
+    private(set) var supportsRestart = false
+    private var nonce = UInt32.random(in: 1...UInt32.max)
     private var writerStarted = false
     private var writerStopped = false
     private var disconnecting = false
@@ -98,11 +101,30 @@ final class AoaLink: RelayLink {
         return AoaLink(dev: raw)
     }
 
+    static let helloWriteTimeoutMs: Int32 = 450
+
     func hello() throws {
         try hello(ackTimeout: AoaRecovery.helloAckWindow)
     }
 
-    func hello(ackTimeout: TimeInterval) throws {
+    // Called only after the old reader has exited and packet ingestion has stopped.
+    func restartSession() throws {
+        guard supportsRestart else { throw LinkError.message("Legacy relay") }
+        queueCond.lock()
+        clearPendingLocked()
+        queueCond.broadcast()
+        let deadline = Date().addingTimeInterval(0.5)
+        while batchInFlight && !writerStopped && !dead {
+            if !queueCond.wait(until: deadline) { break }
+        }
+        let ready = !batchInFlight && !writerStopped && !dead
+        queueCond.unlock()
+        guard ready else { throw LinkError.message("USB writer did not drain") }
+        nonce = nonce == .max ? 1 : nonce + 1
+        try hello(ackTimeout: 1, restarting: true)
+    }
+
+    func hello(ackTimeout: TimeInterval, restarting: Bool = false) throws {
         let payload: [UInt8] = [
             UInt8(SpefiProto.version >> 8),
             UInt8(SpefiProto.version & 0xFF),
@@ -116,10 +138,11 @@ final class AoaLink: RelayLink {
             if now >= nextHello {
                 let remaining = (deadline - now) * 1000
                 if remaining < 1 { break }
-                // A HELLO on a stale accessory pipe must not wait for the data-write timeout.
+                // A HELLO on a stale accessory pipe must fail fast instead of
+                // blocking for a full data-write timeout.
                 do {
-                    try writeFrame(type: SpefiProto.hello, id: 0, payload: payload,
-                                   timeoutMs: Int32(min(1000, remaining)))
+                    try writeFrame(type: SpefiProto.hello, id: nonce, payload: payload,
+                                   timeoutMs: Int32(min(Double(Self.helloWriteTimeoutMs), remaining)))
                 } catch {
                     let kr = (error as? USBWriteError)?.kr ?? 0
                     if kr == 0xe0004051 || kr == 0xe00002d6 {
@@ -127,20 +150,22 @@ final class AoaLink: RelayLink {
                     }
                     throw AoaHelloError.writeFailed("\(error)")
                 }
-                nextHello = now + resendEvery
+                nextHello = restarting ? deadline : now + resendEvery
             }
             let remainMs = (min(deadline, nextHello) - clock.systemUptime) * 1000
             if remainMs < 1 { continue }
             let slice = Int32(min(400, ceil(remainMs)))
             do {
                 if let reply = try pull(timeoutMs: slice) {
-                    if reply.type == SpefiProto.helloAck {
+                    if reply.type == SpefiProto.helloAck &&
+                        (reply.id == nonce || (!restarting && reply.id == 0)) {
+                        supportsRestart = reply.id == nonce
                         return
                     }
                     continue
                 }
             } catch {
-                if isDead { throw error }
+                if restarting || isDead { throw error }
                 readLock.lock()
                 inbox.clear()
                 readLock.unlock()
@@ -167,6 +192,12 @@ final class AoaLink: RelayLink {
         queueCond.lock()
         disconnecting = disconnecting || disconnect
         writerStopped = true
+        clearPendingLocked()
+        queueCond.broadcast()
+        queueCond.unlock()
+    }
+
+    private func clearPendingLocked() {
         controlQueue.removeAll(keepingCapacity: false)
         controlHead = 0
         realtimeQueue.removeAll(keepingCapacity: false)
@@ -174,8 +205,6 @@ final class AoaLink: RelayLink {
         bulkQueue.removeAll(keepingCapacity: false)
         bulkHead = 0
         bulkBytes = 0
-        queueCond.broadcast()
-        queueCond.unlock()
     }
 
     func close() {
@@ -291,6 +320,8 @@ final class AoaLink: RelayLink {
                 queueCond.unlock()
                 return
             }
+            // Mark ownership before releasing the queue lock, even before taking writeLock.
+            batchInFlight = true
             if let first = popNextLocked() {
                 if first.count > Self.maxBatchBytes {
                     directFrame = first
@@ -316,12 +347,15 @@ final class AoaLink: RelayLink {
                 }
                 let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
                 queueCond.lock()
+                batchInFlight = false
+                queueCond.broadcast()
                 if writeLatenciesMs.count < 2048 {
                     writeLatenciesMs.append(elapsedMs)
                 }
                 queueCond.unlock()
             } catch {
                 queueCond.lock()
+                batchInFlight = false
                 asyncWriteError = "\(error)"
                 writerStopped = true
                 queueCond.broadcast()
@@ -400,7 +434,7 @@ final class AoaLink: RelayLink {
         defer { writeLock.unlock() }
         queueCond.lock()
         let discard = queued && writerStopped
-        let closed = dead
+        let closed = dead || (disconnecting && bytes.count > 4 && bytes[4] == SpefiProto.hello)
         queueCond.unlock()
         if discard { return (0, 0) }
         guard let dev, !closed else { throw LinkError.message("USB closed") }

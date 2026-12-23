@@ -37,10 +37,11 @@ struct AoaRecovery {
     }
 
     /// A clean timeout has already spent the full retry window on the same pipe.
-    /// A failed write never needs that grace period. Both respect reset cooldown.
+    /// A failed write never needs that grace period either. When a USB reset is
+    /// already permitted, proceed immediately without sleeping first.
     mutating func failedHello(_ error: AoaHelloError, now: TimeInterval) -> TimeInterval {
         let retryDelay = failedHandshake(quick: true)
-        if case .noAck = error, canReset(now: now) { return 0 }
+        if canReset(now: now) { return 0 }
         return retryDelay
     }
 
@@ -58,4 +59,49 @@ struct AoaRecovery {
         scanFailures = 0
         resetPending = false
     }
+}
+
+/// Serializes reader publication, restart admission and terminal shutdown.
+/// Never perform USB, route or file I/O under this lock.
+final class HelperState {
+    private let lock = NSLock()
+    private var terminal = false
+    private var eligible = false
+    private var pending = false
+    private var serial = 0
+
+    var stopping: Bool { lock.withLock { terminal } }
+    var paused: Bool { lock.withLock { terminal || pending } }
+    var generation: Int { lock.withLock { serial } }
+    var canRestart: Bool { lock.withLock { eligible } }
+
+    func publish(fast: Bool, start: () -> Void) -> Bool {
+        lock.withLock {
+            guard !terminal else { return false }
+            serial += 1
+            eligible = fast
+            pending = false
+            start()
+            return true
+        }
+    }
+
+    func requestRestart() -> Bool {
+        lock.withLock {
+            guard eligible && !terminal else { return false }
+            eligible = false
+            pending = true
+            return true
+        }
+    }
+
+    func takeRestart() -> Bool {
+        lock.withLock {
+            defer { pending = false }
+            return pending && !terminal
+        }
+    }
+
+    func retire() { lock.withLock { eligible = false; pending = false } }
+    func beginStop() { lock.withLock { terminal = true; eligible = false; pending = false } }
 }

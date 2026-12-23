@@ -25,8 +25,24 @@ import android.util.Log
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
+internal const val UNLINKED_REATTACH_GUARD_MS = 1_200L
+
 internal fun shouldPollAccessory(started: Boolean, stopping: Boolean, linked: Boolean, pipeOpen: Boolean) =
     started && !stopping && !linked && !pipeOpen
+
+internal fun isAccessoryHealthy(
+    pipeOpen: Boolean,
+    readerAlive: Boolean,
+    linked: Boolean,
+    openedAgeMs: Long,
+    pipeFailed: Boolean = false,
+): Boolean {
+    if (!pipeOpen || !readerAlive || pipeFailed) return false
+    // Protect live sessions (charging-limit re-dispatch) unconditionally.
+    if (linked) return true
+    // For an unlinked pipe, only deduplicate short same-accessory attach bursts.
+    return openedAgeMs in 0L until UNLINKED_REATTACH_GUARD_MS
+}
 
 class TetherService : Service() {
     data class Snapshot(
@@ -60,6 +76,7 @@ class TetherService : Service() {
     private var cellular: CellularBinder? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var accessoryPfd: ParcelFileDescriptor? = null
+    private var pipeFailed = false
     private var accessoryThread: Thread? = null
     private var accessoryOpenedAtMs: Long = 0L
     private var serviceGeneration: Long = 0L
@@ -151,13 +168,13 @@ class TetherService : Service() {
         cancelPendingRemoteStop()
         if (intent?.action == ACTION_USB_ACCESSORY_ATTACHED) {
             ensureCore()
+            val accessory = accessoryExtra(intent)
             if (accessoryHealthy()) {
                 Log.i(TAG, "USB re-attach ignored; accessory pipe is already healthy")
                 return START_STICKY
             }
             // Replace a stale unlinked pipe if one is still sitting open.
             closeAccessory()
-            val accessory = accessoryExtra(intent)
             if (accessory != null) openAccessory(accessory) else claimAttached()
             return START_STICKY
         }
@@ -269,12 +286,23 @@ class TetherService : Service() {
         publish { it.copy(detail = "ADB fallback listening on 127.0.0.1:${Protocol.PORT}") }
     }
 
+    // The descriptor object identifies a reader generation even when USB metadata is identical.
+    private fun notePipeFailure(pfd: ParcelFileDescriptor) {
+        synchronized(usbGate) {
+            if (accessoryPfd === pfd) pipeFailed = true
+        }
+    }
+
     private fun accessoryHealthy(): Boolean {
         val now = SystemClock.elapsedRealtime()
         synchronized(usbGate) {
-            if (accessoryPfd == null || accessoryThread?.isAlive != true) return false
-            // Protect live sessions (charging-limit re-dispatch) and ignore burst duplicates within 2s.
-            return snapshot.macConnected || (now - accessoryOpenedAtMs) < 2_000L
+            return isAccessoryHealthy(
+                pipeOpen = accessoryPfd != null,
+                readerAlive = accessoryThread?.isAlive == true,
+                linked = snapshot.macConnected,
+                openedAgeMs = now - accessoryOpenedAtMs,
+                pipeFailed = pipeFailed,
+            )
         }
     }
 
@@ -314,6 +342,7 @@ class TetherService : Service() {
                 } else {
                     val gen = serviceGeneration
                     accessoryPfd = pfd
+                    pipeFailed = false
                     main.removeCallbacks(accessoryWatchdog)
                     accessoryOpenedAtMs = SystemClock.elapsedRealtime()
                     val session = RelayServer(
@@ -337,6 +366,7 @@ class TetherService : Service() {
                             postAccessory(pfd) { publish { it.copy(flows = n) } }
                         },
                         onBroken = {
+                            notePipeFailure(pfd)
                             main.post { closeAccessory(pfd, "USB link interrupted. Waiting for Mac.") }
                         },
                         onRemoteDisconnect = { noteRemoteDisconnect(gen, pfd) },
@@ -359,6 +389,7 @@ class TetherService : Service() {
                         } catch (e: Exception) {
                             Log.i(TAG, "accessory ended: ${e.message}")
                         } finally {
+                            notePipeFailure(pfd)
                             main.post { closeAccessory(pfd, "USB link closed. Waiting for Mac.") }
                         }
                     }, "spefi-aoa")

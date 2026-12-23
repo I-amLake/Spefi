@@ -22,6 +22,44 @@ class RelayTest {
         assertFalse(shouldPollAccessory(true, true, false, false)) // remote stop
     }
 
+    @Test fun accessoryHealthyProtectsLiveSessionAndAllowsFastUnlinkedReattach() {
+        // Missing pipe or dead reader is never healthy.
+        assertFalse(isAccessoryHealthy(pipeOpen = false, readerAlive = true, linked = true, openedAgeMs = 10))
+        assertFalse(isAccessoryHealthy(pipeOpen = true, readerAlive = false, linked = true, openedAgeMs = 10))
+        // Live linked session is protected regardless of age or re-dispatch metadata.
+        assertTrue(isAccessoryHealthy(pipeOpen = true, readerAlive = true, linked = true, openedAgeMs = 60_000))
+        // Short same-accessory burst while unlinked is deduplicated.
+        assertTrue(isAccessoryHealthy(pipeOpen = true, readerAlive = true, linked = false, openedAgeMs = 0))
+        assertTrue(isAccessoryHealthy(pipeOpen = true, readerAlive = true, linked = false, openedAgeMs = UNLINKED_REATTACH_GUARD_MS - 1))
+        // Once past the short burst window, or after a reader failure, allow re-attach to replace the unlinked pipe.
+        assertFalse(isAccessoryHealthy(pipeOpen = true, readerAlive = true, linked = false, openedAgeMs = UNLINKED_REATTACH_GUARD_MS))
+        assertFalse(isAccessoryHealthy(pipeOpen = true, readerAlive = true, linked = false, openedAgeMs = 1_500))
+        assertFalse(isAccessoryHealthy(pipeOpen = true, readerAlive = true, linked = false, openedAgeMs = 100, pipeFailed = true))
+    }
+
+    @Test fun handshakeEchoesNonceAndRejectsRetiredCallbacks() {
+        val output = LinkedBlockingQueue<ByteArray>()
+        val writer = FrameWriter(object : OutputStream() {
+            override fun write(b: Int) = error("unexpected byte")
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                output.add(b.copyOfRange(off, off + len))
+            }
+        })
+        try {
+            for (id in listOf(0, 42, -1)) {
+                val old = writer.delivery
+                writer.beginSession()
+                writer.send(Protocol.TCP_CLOSE, 1, session = old)
+                writer.send(Protocol.TCP_UPLOAD_CREDIT, 1, session = old)
+                writer.sendHelloAck(id)
+                val frame = output.poll(2, TimeUnit.SECONDS)!!
+                assertEquals(11, frame.size)
+                assertEquals(Protocol.HELLO_ACK.toByte(), frame[4])
+                assertEquals(id, java.nio.ByteBuffer.wrap(frame).getInt(5))
+            }
+        } finally { writer.close() }
+    }
+
     @Test fun fullCapacityAfterShortDatagram() {
         val local = InetAddress.getLoopbackAddress()
         DatagramSocket(0, local).use { rx ->
@@ -222,6 +260,8 @@ class RelayTest {
             writer.beginSession()
             writer.sendRealtimeUdp(1, ByteArray(33), old)
             writer.sendRealtimeUdp(1, ByteArray(7))
+            writer.dropFlow(1, old)
+            writer.send(Protocol.TCP_DATA, 1, ByteArray(8), session = old)
             resume.countDown()
             val deadline = System.nanoTime() + 2_000_000_000
             while (writer.delivery.written.get() == 0L && System.nanoTime() < deadline) Thread.sleep(2)

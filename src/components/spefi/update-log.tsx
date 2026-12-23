@@ -14,6 +14,18 @@ type Release = {
 
 export const RELEASES: Release[] = [
   {
+    version: "4.03",
+    title: "Restart Without Reconnecting USB",
+    platforms: ["macOS", "Android"],
+    concise: [
+      "Restart Tether refreshes a healthy session without resetting USB when both apps support it",
+      "Android keeps delayed messages from old connections out of the new session",
+      "The Mac checks for the phone on the same USB port during recovery",
+    ],
+    detailed:
+      "Update both apps for in-place restarts. Spefi keeps the USB connection and Mac routes open while it clears old flows and waits for the phone to confirm a new session. Older phones and failed handshakes use full recovery. Disconnect still stops sharing. If the phone stays in accessory mode after disconnecting, tap Start sharing on Android or reconnect the cable.",
+  },
+  {
     version: "4.01",
     title: "Faster USB Handshakes & Android Launch Polish",
     platforms: ["macOS", "Android"],

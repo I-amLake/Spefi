@@ -15,7 +15,8 @@ if CommandLine.arguments.contains("--stop") {
     exit(0)
 }
 
-var stopFlag: Int32 = 0
+let lifecycle = HelperState()
+var stopFlag: Int32 { lifecycle.stopping ? 1 : 0 }
 signal(SIGPIPE, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
@@ -90,8 +91,22 @@ var recvMbps = 0.0
 var engineBox: NatEngine?
 let linkLock = NSLock()
 var activeLink: RelayLink?
+let statusLock = NSLock()
 
-func writeStatus() {
+func writeStatus(allowDuringShutdown: Bool = false) {
+    statusLock.lock()
+    defer { statusLock.unlock() }
+    if !allowDuringShutdown && isGracefulStopping() { return }
+    // Normal status is owned by the main loop. Shutdown publishes a fixed
+    // snapshot so it never races the main loop's meter and engine mutations.
+    if allowDuringShutdown {
+        storeStatus("""
+        {"launchId":"\(launchId)","pid":\(getpid()),"state":"idle","phoneLinked":false,"flows":0,"detail":"Disconnected. Routes are removed by the helper."}
+        """)
+        return
+    }
+    let generation = lifecycle.generation
+    let fast = lifecycle.canRestart ? "true" : "false"
     let flows = engineBox?.flowCount ?? 0
     let pongAgo: Int
     if let engine = engineBox {
@@ -106,16 +121,20 @@ func writeStatus() {
     let rttStr = rtt.map { String($0) } ?? "null"
     let linkedStr = phoneLinked ? "true" : "false"
     let json = """
-    {"launchId":"\(launchId)","pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"usbRttMs":\(rttStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
+    {"launchId":"\(launchId)","sessionGen":\(generation),"fastRestart":\(fast),"pid":\(getpid()),"state":"\(state)","ifname":"\(ifname)","carrier":"\(safeCarrier)","flows":\(flows),"lastPongAgoMs":\(pongAgo),"phoneLinked":\(linkedStr),"usbRttMs":\(rttStr),"recvPct":\(recvPct),"recvMbps":\(mbpsStr),"detail":"\(safe)"}
     """
+    storeStatus(json)
+}
+
+func storeStatus(_ json: String) {
     let url = URL(fileURLWithPath: statusPath)
     try? json.data(using: .utf8)?.write(to: url, options: .atomic)
     chmod(statusPath, 0o644)
 }
 
-func controlLoop() {
+func openControl() -> Int32 {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
-    if fd < 0 { return }
+    if fd < 0 { return -1 }
     var one: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
     var addr = sockaddr_in()
@@ -129,13 +148,13 @@ func controlLoop() {
         }
     }
     if bound != 0 || listen(fd, 4) != 0 {
-        state = "error"
-        detail = "control port 8755 is already in use"
-        writeStatus()
-        stopFlag = 1
         close(fd)
-        return
+        return -1
     }
+    return fd
+}
+
+func controlLoop(_ fd: Int32) {
     var tv = timeval(tv_sec: 1, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     while stopFlag == 0 {
@@ -147,13 +166,20 @@ func controlLoop() {
             }
         }
         if cfd < 0 { continue }
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var buf = [UInt8](repeating: 0, count: 64)
-        let n = buf.withUnsafeMutableBytes { raw -> Int in
-            guard let base = raw.baseAddress else { return -1 }
-            return Darwin.read(cfd, base, raw.count)
+        var n = 0
+        let end = ProcessInfo.processInfo.systemUptime + 1
+        while n < buf.count && ProcessInfo.processInfo.systemUptime < end {
+            let count = buf.withUnsafeMutableBytes { raw in
+                Darwin.read(cfd, raw.baseAddress!.advanced(by: n), raw.count - n)
+            }
+            if count <= 0 { break }
+            n += count
+            if buf[n - 1] == 10 { break }
         }
         let text = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8) ?? "" : ""
-        if text.hasPrefix("STOP") {
+        if text == "STOP\n" {
             let reply = Array("OK\n".utf8)
             reply.withUnsafeBytes { raw in
                 if let base = raw.baseAddress { _ = Darwin.write(cfd, base, raw.count) }
@@ -162,7 +188,8 @@ func controlLoop() {
             gracefulStop(reason: "control STOP")
             return
         }
-        let reply = Array("OK\n".utf8)
+        let accepted = text == "RESTART \(launchId)\n" && !launchId.isEmpty && lifecycle.requestRestart()
+        let reply = Array((accepted ? "OK\n" : "NO\n").utf8)
         reply.withUnsafeBytes { raw in
             if let base = raw.baseAddress { _ = Darwin.write(cfd, base, raw.count) }
         }
@@ -170,8 +197,6 @@ func controlLoop() {
     }
     close(fd)
 }
-
-writeStatus()
 
 let routeLock = NSLock()
 var keeper: RouteKeeper?
@@ -197,20 +222,12 @@ let stopLock = NSLock()
 var stopStarted = false
 let ackLock = NSLock()
 var disconnectAcked = false
-let shutdownStateLock = NSLock()
-var gracefulStopping = false
-var pauseIngest = false
+func isGracefulStopping() -> Bool { lifecycle.stopping }
 
-func isGracefulStopping() -> Bool {
-    shutdownStateLock.lock()
-    defer { shutdownStateLock.unlock() }
-    return gracefulStopping
-}
-
-func shouldPauseIngest() -> Bool {
-    shutdownStateLock.lock()
-    defer { shutdownStateLock.unlock() }
-    return pauseIngest
+func awaitShutdown() -> Never {
+    // The shutdown owner exits the process after restoring routes.
+    _ = DispatchSemaphore(value: 0).wait(timeout: .now() + 5)
+    _exit(1)
 }
 
 func noteDisconnectAck() {
@@ -227,13 +244,10 @@ func gracefulStop(reason: String, notifyPhone: Bool = true) {
     }
     stopStarted = true
     stopLock.unlock()
-    shutdownStateLock.lock()
-    gracefulStopping = true
-    pauseIngest = true
-    shutdownStateLock.unlock()
-    stopFlag = 1
+    statusLock.lock()
+    lifecycle.beginStop()
+    statusLock.unlock()
     logTun("SIGTERM caught via \(reason). Writing MSG_DISCONNECT before USB close.")
-    engineBox?.onDisconnectAck = { noteDisconnectAck() }
     linkLock.lock()
     let cur = activeLink
     linkLock.unlock()
@@ -262,156 +276,40 @@ func gracefulStop(reason: String, notifyPhone: Bool = true) {
     } else if notifyPhone {
         logTun("MSG_DISCONNECT skipped, no active link")
     }
-    engineBox?.requestStop()
     cur?.close()
     teardownRoutes()
-    ifname = ""
-    phoneLinked = false
-    recvPct = 0
-    recvMbps = 0.0
-    state = "idle"
-    detail = "Disconnected. Routes are removed by the helper."
-    writeStatus()
+    writeStatus(allowDuringShutdown: true)
     try? FileManager.default.removeItem(atPath: pidPath)
     exit(0)
 }
 
+let controlFD = openControl()
+guard controlFD >= 0 else {
+    fputs("Spefi control port unavailable\n", stderr)
+    exit(1)
+}
+writeStatus()
 let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global(qos: .userInitiated))
 termSource.setEventHandler { gracefulStop(reason: "SIGTERM") }
 termSource.resume()
 let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue.global(qos: .userInitiated))
 intSource.setEventHandler { gracefulStop(reason: "SIGINT") }
 intSource.resume()
-Thread(block: controlLoop).start()
 
 var recovery = AoaRecovery()
 logTun("spefi-tun started (useAdb=\(useAdb), resetOnStart=\(resetOnStart))")
 try? "\(getpid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
 chmod(pidPath, 0o644)
+Thread { controlLoop(controlFD) }.start()
 
-while stopFlag == 0 {
-    state = "connecting"
-    recvPct = 0
-    recvMbps = 0.0
-    detail = useAdb
-        ? "waiting for adb forward on 127.0.0.1:\(port)"
-        : "USB accessory handshake (Spefi / Tether / 1)"
-    writeStatus()
-    var link: RelayLink?
-    if useAdb {
-        for _ in 0..<40 {
-            if stopFlag != 0 { break }
-            if let connected = try? FrameLink.connect(port: port) {
-                linkLock.lock()
-                activeLink = connected
-                linkLock.unlock()
-                do {
-                    try connected.hello()
-                    link = connected
-                    break
-                } catch {
-                    connected.close()
-                    detail = "\(error)"
-                }
-            }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-    } else {
-        if resetOnStart {
-            resetOnStart = false
-            recovery.requestReset()
-            logTun("manual USB reset requested")
-        }
-        while stopFlag == 0 && link == nil {
-            let nowUptime = ProcessInfo.processInfo.systemUptime
-            if recovery.canReset(now: nowUptime) {
-                detail = "resetting USB accessory pipe"
-                writeStatus()
-                if stopFlag != 0 { break }
-                var resetKr: Int32 = 0
-                let result = spefi_aoa_reset(&resetKr)
-                recovery.recordReset(now: ProcessInfo.processInfo.systemUptime, attempted: result != 0)
-                if result == 1 {
-                    logTun("USB reset succeeded (re-enumerated 18d1:2d00)")
-                } else if result == 0 {
-                    logTun("USB reset skipped: no 18d1:2d00 accessory present")
-                } else {
-                    logTun("USB reset failed (kr=0x\(String(UInt32(bitPattern: resetKr), radix: 16)))")
-                }
-                if stopFlag != 0 { break }
-            }
-            do {
-                let connected = try AoaLink.connect()
-                linkLock.lock()
-                activeLink = connected
-                linkLock.unlock()
-                if stopFlag != 0 {
-                    if !isGracefulStopping() { connected.close() }
-                    break
-                }
-                do {
-                    try connected.hello()
-                    link = connected
-                } catch {
-                    connected.close()
-                    linkLock.lock()
-                    if activeLink === connected { activeLink = nil }
-                    linkLock.unlock()
-                    if stopFlag != 0 { break }
-                    let delay: TimeInterval
-                    if let helloErr = error as? AoaHelloError {
-                        delay = recovery.failedHello(helloErr, now: ProcessInfo.processInfo.systemUptime)
-                        detail = helloErr.userDetail
-                    } else {
-                        delay = recovery.failedHandshake()
-                        detail = "USB handshake failed. Retrying…"
-                    }
-                    logTun("hello failed: \(error)")
-                    writeStatus()
-                    Thread.sleep(forTimeInterval: delay)
-                }
-            } catch {
-                if stopFlag != 0 { break }
-                let delay: TimeInterval
-                if let usbError = error as? AoaConnectError {
-                    switch usbError.category {
-                    case .accessoryUnavailable:
-                        delay = recovery.failedHandshake()
-                    case .switchFailed:
-                        delay = recovery.failedScan()
-                    case .absent:
-                        delay = recovery.failedScan()
-                    }
-                } else {
-                    delay = recovery.failedScan()
-                }
-                detail = "\(error)"
-                logTun("connect failed: \(error)")
-                writeStatus()
-                Thread.sleep(forTimeInterval: delay)
-            }
-        }
-    }
-    guard let link, stopFlag == 0 else { break }
-
-    let routes: RouteKeeper
-    do {
-        routes = try installRoutes()
-    } catch {
-        link.close()
-        if isGracefulStopping() { break }
-        state = "error"
-        detail = "\(error)"
-        writeStatus()
-        teardownRoutes()
-        break
-    }
-
+// Only this loop consumes utun packets. A new reader can start only after
+// its predecessor exits and a fresh HELLO nonce has been acknowledged.
+func runSession(_ link: RelayLink, _ routes: RouteKeeper, _ firstID: UInt32,
+                _ dnsQueue: DispatchQueue) -> UInt32? {
     let utun = routes.tunnel
     ifname = utun.name
-    let engine = NatEngine(link: link, blockQuic: blockQuic)
+    let engine = NatEngine(link: link, blockQuic: blockQuic, initialFlowId: firstID)
     engine.onDisconnectAck = { noteDisconnectAck() }
-    let dnsQueue = DispatchQueue(label: "dev.spefi.dns")
     engine.onDnsConfig = { [weak routes] carrier, servers in
         dnsQueue.async { [weak routes] in
             routes?.applyCarrierDNS(servers, carrier: carrier)
@@ -420,7 +318,11 @@ while stopFlag == 0 {
     engine.onOutgoingPacket = { _, ip in
         try? utun.writePacket(ip: ip)
     }
-    engineBox = engine
+    let pump = Thread { engine.pumpPhone() }
+    guard lifecycle.publish(fast: (link as? AoaLink)?.supportsRestart == true, start: {
+        engineBox = engine
+        pump.start()
+    }) else { awaitShutdown() }
     phoneLinked = true
     recvPct = 100
     recvMbps = 0.0
@@ -431,8 +333,6 @@ while stopFlag == 0 {
         ? "routing through \(utun.name) via adb, Wi-Fi service not used"
         : "routing through \(utun.name) via AOA, Wi-Fi service not used"
     writeStatus()
-    let pump = Thread { engine.pumpPhone() }
-    pump.start()
 
     let upSince = Date()
     var lastStatusWrite = Date()
@@ -445,11 +345,32 @@ while stopFlag == 0 {
     let isoFormatter = ISO8601DateFormatter()
 
     while stopFlag == 0 && !engine.linkDead {
+        if lifecycle.takeRestart(), let usb = link as? AoaLink {
+            state = "restarting"
+            phoneLinked = false
+            detail = "Restarting USB session…"
+            writeStatus()
+            engine.pauseForRestart()
+            let until = ProcessInfo.processInfo.systemUptime + 0.6
+            while !pump.isFinished && ProcessInfo.processInfo.systemUptime < until { usleep(2_000) }
+            if isGracefulStopping() { awaitShutdown() }
+            if pump.isFinished {
+                let next = engine.retireFlows()
+                do {
+                    try usb.restartSession()
+                    logTun("USB session refreshed without re-enumeration")
+                    return next
+                } catch {
+                    logTun("Session refresh failed: \(error)")
+                }
+            }
+            break
+        }
         let readStartNs = DispatchTime.now().uptimeNanoseconds
         let gapMs = Double(readStartNs &- lastLoopNs) / 1_000_000.0
         if gapMs > maxUtunGapMs && gapMs < 5000 { maxUtunGapMs = gapMs }
         do {
-            if let packet = try utun.readPacket(), !shouldPauseIngest() {
+            if let packet = try utun.readPacket(), !lifecycle.paused {
                 engine.ingest(ip: packet.ip)
             }
         } catch {
@@ -517,11 +438,145 @@ while stopFlag == 0 {
         }
     }
     if isGracefulStopping() {
-        while true { Thread.sleep(forTimeInterval: 0.25) }
+        awaitShutdown()
     }
+    lifecycle.retire()
     engine.requestStop()
     let joinDeadline = Date().addingTimeInterval(2.0)
     while !pump.isFinished && Date() < joinDeadline { Thread.sleep(forTimeInterval: 0.01) }
+    if engine.linkDead { logTun("drop: linkDead (flows=\(engine.flowCount), err=\(engine.lastError))") }
+    return nil
+}
+
+while stopFlag == 0 {
+    state = "connecting"
+    recvPct = 0
+    recvMbps = 0.0
+    detail = useAdb
+        ? "waiting for adb forward on 127.0.0.1:\(port)"
+        : "USB accessory handshake (Spefi / Tether / 1)"
+    writeStatus()
+    var link: RelayLink?
+    if useAdb {
+        for _ in 0..<40 {
+            if stopFlag != 0 { break }
+            if let connected = try? FrameLink.connect(port: port) {
+                linkLock.lock()
+                activeLink = connected
+                linkLock.unlock()
+                do {
+                    try connected.hello()
+                    link = connected
+                    break
+                } catch {
+                    connected.close()
+                    detail = "\(error)"
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    } else {
+        if resetOnStart {
+            resetOnStart = false
+            recovery.requestReset()
+            logTun("manual USB reset requested")
+        }
+        var resetAttempted = false
+        while stopFlag == 0 && link == nil {
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            if recovery.canReset(now: nowUptime) {
+                detail = "resetting USB accessory pipe"
+                writeStatus()
+                if stopFlag != 0 { break }
+                var resetKr: Int32 = 0
+                let result = spefi_aoa_reset(&resetKr)
+                recovery.recordReset(now: ProcessInfo.processInfo.systemUptime, attempted: result != 0)
+                if result == 1 {
+                    resetAttempted = true
+                    logTun("USB reset succeeded (re-enumerated 18d1:2d00)")
+                } else if result == 0 {
+                    logTun("USB reset skipped: no 18d1:2d00 accessory present")
+                } else {
+                    logTun("USB reset failed (kr=0x\(String(UInt32(bitPattern: resetKr), radix: 16)))")
+                }
+                if stopFlag != 0 { break }
+            }
+            do {
+                let connected = try AoaLink.connect()
+                linkLock.lock()
+                activeLink = connected
+                linkLock.unlock()
+                if stopFlag != 0 {
+                    if !isGracefulStopping() { connected.close() }
+                    break
+                }
+                do {
+                    try connected.hello()
+                    link = connected
+                } catch {
+                    connected.close()
+                    linkLock.lock()
+                    if activeLink === connected { activeLink = nil }
+                    linkLock.unlock()
+                    if stopFlag != 0 { break }
+                    let delay: TimeInterval
+                    if let helloErr = error as? AoaHelloError {
+                        delay = recovery.failedHello(helloErr, now: ProcessInfo.processInfo.systemUptime)
+                        detail = resetAttempted
+                            ? "Phone not responding. Tap Start sharing in Spefi on Android or reconnect the USB cable."
+                            : helloErr.userDetail
+                    } else {
+                        delay = recovery.failedHandshake()
+                        detail = "USB handshake failed. Retrying…"
+                    }
+                    logTun("hello failed: \(error)")
+                    writeStatus()
+                    Thread.sleep(forTimeInterval: delay)
+                }
+            } catch {
+                if stopFlag != 0 { break }
+                let delay: TimeInterval
+                if let usbError = error as? AoaConnectError {
+                    switch usbError.category {
+                    case .accessoryUnavailable:
+                        delay = recovery.failedHandshake()
+                    case .switchFailed:
+                        delay = recovery.failedScan()
+                    case .absent:
+                        delay = recovery.failedScan()
+                    }
+                } else {
+                    delay = recovery.failedScan()
+                }
+                detail = "\(error)"
+                logTun("connect failed: \(error)")
+                writeStatus()
+                Thread.sleep(forTimeInterval: delay)
+            }
+        }
+    }
+    guard let link, stopFlag == 0 else { break }
+
+    let routes: RouteKeeper
+    do {
+        routes = try installRoutes()
+    } catch {
+        link.close()
+        if isGracefulStopping() { break }
+        state = "error"
+        detail = "\(error)"
+        writeStatus()
+        teardownRoutes()
+        break
+    }
+
+    if isGracefulStopping() { awaitShutdown() }
+    var firstID: UInt32 = 1
+    let dnsQueue = DispatchQueue(label: "dev.spefi.dns")
+    while let next = runSession(link, routes, firstID, dnsQueue) {
+        firstID = next
+        if isGracefulStopping() { awaitShutdown() }
+    }
     teardownRoutes()
     engineBox = nil
     ifname = ""
@@ -532,7 +587,6 @@ while stopFlag == 0 {
     if stopFlag != 0 { break }
     recvPct = 0
     recvMbps = 0.0
-    if engine.linkDead { logTun("drop: linkDead (flows=\(engine.flowCount), err=\(engine.lastError))") }
     recovery.requestReset()
     state = "reconnecting"
     detail = "relay dropped, routes removed until it returns"
@@ -544,12 +598,12 @@ phoneLinked = false
 recvPct = 0
 recvMbps = 0.0
 if isGracefulStopping() {
-    while true { Thread.sleep(forTimeInterval: 0.25) }
+    awaitShutdown()
 }
 stopLock.lock()
 if stopStarted {
     stopLock.unlock()
-    while true { Thread.sleep(forTimeInterval: 0.25) }
+    awaitShutdown()
 }
 stopStarted = true
 stopLock.unlock()

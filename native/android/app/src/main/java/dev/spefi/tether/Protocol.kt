@@ -282,6 +282,10 @@ class FrameWriter(
         }
     }
 
+    internal fun sendHelloAck(id: Int) {
+        send(Protocol.HELLO_ACK, id, byteArrayOf(0, Protocol.VERSION.toByte()), highPriority = true)
+    }
+
     fun sendDisconnectAck() {
         send(Protocol.DISCONNECT_ACK, 0)
         // The Mac allows 150 ms before closing USB. Do not discard the queued ACK on teardown.
@@ -325,8 +329,9 @@ class FrameWriter(
         }
     }
 
-    fun dropFlow(id: Int) {
+    internal fun dropFlow(id: Int, session: DeliveryCounters = delivery) {
         lock.withLock {
+            if (session !== delivery) return
             realtimeFlows.remove(id)?.let { rt ->
                 discard(rt)
                 rt.dropped = true

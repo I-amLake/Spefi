@@ -208,6 +208,7 @@ class RelayServer(
         val tcp = ConcurrentHashMap<Int, TcpLeg>()
         val udp = if (alive === accessoryAlive) accessoryUdp else ConcurrentHashMap<Int, UdpLeg>()
         var remoteDisconnect = false
+        var lastHelloId = 0
         var linked = false
         var lastNetInfo: CarrierNetworkInfo? = null
 
@@ -219,6 +220,12 @@ class RelayServer(
                 if (!alive.get() || !active()) break
                 when (frame.type) {
                     Protocol.HELLO -> try {
+                        // A retry of the same handshake must not destroy newly opened flows.
+                        if (linked && frame.id != 0 && frame.id == lastHelloId) {
+                            writer.sendHelloAck(frame.id)
+                            continue
+                        }
+                        lastHelloId = frame.id
                         tcp.values.forEach { it.close() }
                         udp.values.forEach { it.close() }
                         tcp.clear()
@@ -227,7 +234,7 @@ class RelayServer(
                         counters = writer.delivery
                         rtt = null
                         onFlows(0)
-                        writer.send(Protocol.HELLO_ACK, 0, byteArrayOf(0, Protocol.VERSION.toByte()), highPriority = true)
+                        writer.sendHelloAck(frame.id)
                         val info = cellular.carrierNetworkInfo()
                         lastNetInfo = info
                         sendCarrierDns(writer, info)
@@ -271,7 +278,7 @@ class RelayServer(
                     Protocol.TCP_DATA -> {
                         val leg = tcp[frame.id] ?: continue
                         if (!leg.enqueue(frame.payload)) {
-                            closeTcp(frame.id, tcp, writer, alive, ::failLink, ::flowCount)
+                            closeTcp(frame.id, tcp, writer, alive, ::failLink, ::flowCount, leg, writer.delivery)
                         }
                     }
                     Protocol.TCP_CLOSE -> {
@@ -337,10 +344,11 @@ class RelayServer(
         // Older peers send only the 19-byte endpoint and ignore upload credit.
         val creditEnabled = payload.getOrNull(19) == Protocol.UPLOAD_CREDIT_CAPABILITY
         val session = writer.delivery
-        val leg = TcpLeg(socket, alive, creditEnabled, onCredit = { bytes ->
-            writer.send(Protocol.TCP_UPLOAD_CREDIT, id, creditPayload(bytes), highPriority = true)
+        lateinit var leg: TcpLeg
+        leg = TcpLeg(socket, alive, creditEnabled, onCredit = { bytes ->
+            writer.send(Protocol.TCP_UPLOAD_CREDIT, id, creditPayload(bytes), highPriority = true, session = session)
         }, onError = {
-            closeTcp(id, tcp, writer, alive, failLink, flowCount)
+            closeTcp(id, tcp, writer, alive, failLink, flowCount, leg, session)
         })
         if (tcp.putIfAbsent(id, leg) != null) {
             leg.close()
@@ -363,7 +371,7 @@ class RelayServer(
                 if (!alive.get() || tcp[id] !== leg) return@Thread
                 val initialCredit = if (creditEnabled) creditPayload(UPLOAD_BUFFER_BYTES) else ByteArray(0)
                 try {
-                    writer.send(Protocol.TCP_OPEN_OK, id, initialCredit, highPriority = true)
+                    writer.send(Protocol.TCP_OPEN_OK, id, initialCredit, highPriority = true, session = session)
                 } catch (_: Exception) {
                     failLink()
                     return@Thread
@@ -398,9 +406,9 @@ class RelayServer(
                     if (alive.get()) {
                         try {
                             if (opened) {
-                                writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(0))
+                                writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(0), session = session)
                             } else {
-                                writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(2), highPriority = true)
+                                writer.send(Protocol.TCP_OPEN_FAIL, id, byteArrayOf(2), highPriority = true, session = session)
                             }
                         } catch (_: Exception) {
                             failLink()
@@ -424,13 +432,15 @@ class RelayServer(
         alive: AtomicBoolean,
         failLink: () -> Unit,
         flowCount: () -> Int,
+        leg: TcpLeg,
+        session: DeliveryCounters,
     ) {
-        writer.dropFlow(id)
-        val leg = tcp.remove(id) ?: return
+        if (!tcp.remove(id, leg)) return
+        writer.dropFlow(id, session)
         leg.close()
         if (alive.get()) {
             try {
-                writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(1), highPriority = true)
+                writer.send(Protocol.TCP_CLOSE, id, byteArrayOf(1), highPriority = true, session = session)
             } catch (_: Exception) {
                 failLink()
             }
@@ -453,14 +463,15 @@ class RelayServer(
         } catch (_: Exception) {
             return
         }
+        val session = writer.delivery
         try {
             val leg = UdpLeg(host, port, cellular::bind, writer, id, alive, failLink) { retiring ->
                 if (retireLeg(udp, id, retiring)) {
-                    writer.dropFlow(id)
+                    writer.dropFlow(id, session)
                     onFlows(flowCount())
                     if (alive.get()) {
                         try {
-                            writer.send(Protocol.UDP_CLOSE, id, highPriority = true)
+                            writer.send(Protocol.UDP_CLOSE, id, highPriority = true, session = session)
                         } catch (_: Exception) {
                             failLink()
                         }
@@ -473,7 +484,7 @@ class RelayServer(
         } catch (_: Exception) {
             if (alive.get()) {
                 try {
-                    writer.send(Protocol.UDP_CLOSE, id, highPriority = true)
+                    writer.send(Protocol.UDP_CLOSE, id, highPriority = true, session = session)
                 } catch (_: Exception) {
                     failLink()
                 }

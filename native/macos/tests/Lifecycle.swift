@@ -38,10 +38,11 @@ struct LifecycleTests {
         """.write(to: command, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
         let model = AppModel(helperCommand: command, statusURL: status,
-                             stop: { try? Data().write(to: stop) }, auth: { .session })
-        func report(_ token: String, _ state: String) throws {
+                             restart: { _ in true }, stop: { try? Data().write(to: stop) }, auth: { .session })
+        func report(_ token: String, _ state: String, generation: Int = 0) throws {
             try JSONSerialization.data(withJSONObject: [
                 "launchId": token, "pid": 1234567, "state": state, "phoneLinked": true,
+                "fastRestart": generation > 0, "sessionGen": generation,
                 "ifname": "test", "carrier": "Fake", "flows": 42
             ]).write(to: status, options: .atomic)
             model.readStatus(id: model.activeLaunchId!)
@@ -54,6 +55,15 @@ struct LifecycleTests {
         precondition(model.activeLaunchId == first)
         try report("stale", "error")
         precondition(model.up && !model.phoneLinked)
+        try report(first, "up", generation: 1)
+        model.restart()
+        model.restart()
+        try report(first, "up", generation: 1)
+        precondition(model.restarting && !model.canRestart)
+        try report(first, "up", generation: 2)
+        await waitFor { !model.restarting }
+        precondition(model.activeLaunchId == first && model.canRestart)
+        // Legacy status still uses a full helper replacement.
         try report(first, "up")
         precondition(model.canRestart && model.flows == 42)
         model.restart()

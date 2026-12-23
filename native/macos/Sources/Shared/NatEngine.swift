@@ -168,7 +168,8 @@ final class NatEngine {
     private var phoneUsbWriteMaxMs: UInt32 = 0
     private var sawPhoneTelemetry = false
 
-    init(link: RelayLink, blockQuic: Bool = false, udpClock: @escaping () -> Date = Date.init) {
+    init(link: RelayLink, blockQuic: Bool = false, initialFlowId: UInt32 = 1, udpClock: @escaping () -> Date = Date.init) {
+        nextId = max(1, initialFlowId)
         self.udpClock = udpClock
         self.link = link
         self.blockQuic = blockQuic
@@ -233,6 +234,24 @@ final class NatEngine {
         sawPhoneTelemetry = false
         lock.unlock()
         return out
+    }
+
+    func pauseForRestart() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+
+    // The pump must have exited before the caller drains the previous session.
+    func retireFlows() -> UInt32 {
+        lock.lock()
+        let resets = flows.values.filter { !$0.udp }.map { ($0.key.af, rstPacket($0)) }
+        flows.removeAll()
+        byId.removeAll()
+        let next = nextId
+        lock.unlock()
+        for (family, packet) in resets { onOutgoingPacket?(family, packet) }
+        return next
     }
 
     func requestStop() {
@@ -586,7 +605,7 @@ final class NatEngine {
             let capMss = maxMss(for: af)
             let clampedMss = parsed.mss.map { max(UInt16(536), min($0, capMss)) } ?? capMss
             let flow = Flow(id: nextId, key: key, udp: false, mss: clampedMss)
-            nextId &+= 1
+            nextId = nextId == .max ? 1 : nextId + 1
             flow.opening = true
             flow.clientNext = seq &+ 1
             flow.ourIsn = UInt32.random(in: 1...UInt32.max - 2)
@@ -688,7 +707,7 @@ final class NatEngine {
             flow = existing
         } else {
             flow = Flow(id: nextId, key: key, udp: true, mss: maxMss(for: af))
-            nextId &+= 1
+            nextId = nextId == .max ? 1 : nextId + 1
             flows[key] = flow
             byId[flow.id] = flow
             effects.frames.append((SpefiProto.udpOpen, flow.id, endpointPayload(af: af, addr: Array(dst), port: dstPort), .control))

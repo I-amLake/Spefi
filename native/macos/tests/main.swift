@@ -12,10 +12,14 @@ func spefi_aoa_connect(_ dev: inout OpaquePointer?, _ err: UnsafeMutablePointer<
 func spefi_aoa_close(_ dev: OpaquePointer) {}
 var helloTimes = [TimeInterval]()
 var ackOnHello: Int?
+var echoId: UInt32?
+var staleAck = false
 func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: Int32, _ ms: Int32) -> Int32 {
     guard !helloTimes.isEmpty else { return 0 }
     if helloTimes.count == ackOnHello {
-        let ack = encodeFrame(type: SpefiProto.helloAck, id: 0, payload: [0, 1])
+        let id = staleAck ? 0 : (echoId ?? 0)
+        staleAck = false
+        let ack = encodeFrame(type: SpefiProto.helloAck, id: id, payload: [0, 1])
         precondition(ack.count <= n)
         ack.withUnsafeBytes { buf.copyMemory(from: $0.baseAddress!, byteCount: ack.count) }
         return Int32(ack.count)
@@ -24,8 +28,10 @@ func spefi_aoa_read(_ dev: OpaquePointer, _ buf: UnsafeMutableRawPointer, _ n: I
     return 0
 }
 var injectedKr: Int32 = 0
+var lastWriteTimeoutMs: Int32 = 0
 func spefi_aoa_last_kr(_ dev: OpaquePointer) -> Int32 { injectedKr }
 func spefi_aoa_write(_ dev: OpaquePointer, _ buf: UnsafeRawPointer, _ n: Int32, _ ms: Int32) -> Int32 {
+    lastWriteTimeoutMs = ms
     if injectedKr != 0 { return -1 }
     var bytes = Array(UnsafeRawBufferPointer(start: buf, count: Int(n)))
     if let frame = try? takeFrame(from: &bytes), frame.type == SpefiProto.ping {
@@ -35,7 +41,7 @@ func spefi_aoa_write(_ dev: OpaquePointer, _ buf: UnsafeRawPointer, _ n: Int32, 
     }
     bytes = Array(UnsafeRawBufferPointer(start: buf, count: Int(n)))
     while let frame = try! takeFrame(from: &bytes) {
-        if frame.type == SpefiProto.hello { helloTimes.append(ProcessInfo.processInfo.systemUptime) }
+        if frame.type == SpefiProto.hello { if echoId != nil { echoId = frame.id }; helloTimes.append(ProcessInfo.processInfo.systemUptime) }
         written.append(frame.type)
     }
     sent.signal()
@@ -143,9 +149,11 @@ recovery.requestReset()
 precondition(recovery.canReset(now: 90))
 print("Passed USB scan backoff, no-op reset handling, and reset cooldown.")
 
-// A failed USB write must bypass the Android opening grace period.
+// A failed USB write must fail fast (<= helloWriteTimeoutMs) and trigger an
+// immediate reset (0s delay) whenever cooldown allows.
 for code: UInt32 in [0xe0004051, 0xe00002d6] {
     injectedKr = Int32(bitPattern: code)
+    lastWriteTimeoutMs = 0
     let timedOut = try AoaLink.connect()
     var policy = AoaRecovery()
     do {
@@ -153,21 +161,28 @@ for code: UInt32 in [0xe0004051, 0xe00002d6] {
         preconditionFailure("A failed HELLO write cannot establish a session")
     } catch let error as AoaHelloError {
         guard case .writeTimeout(let kr) = error, kr == code else { preconditionFailure("Wrong write error") }
+        precondition(lastWriteTimeoutMs > 0 && lastWriteTimeoutMs <= AoaLink.helloWriteTimeoutMs,
+                     "HELLO write timeout \(lastWriteTimeoutMs)ms exceeded \(AoaLink.helloWriteTimeoutMs)ms")
         let delay = policy.failedHello(error, now: 1)
-        precondition(delay <= 0.6 && policy.canReset(now: 1))
+        precondition(delay == 0 && policy.canReset(now: 1),
+                     "Expected 0s delay before permitted reset on writeTimeout, got \(delay)")
         policy.recordReset(now: 1, attempted: true)
-        _ = policy.failedHello(error, now: 2)
+        let cooledDelay = policy.failedHello(error, now: 2)
+        precondition(abs(cooledDelay - 0.6) < 0.001)
         precondition(!policy.canReset(now: 8.99) && policy.canReset(now: 9))
     }
     timedOut.close()
 }
 injectedKr = 0
+// Non-timeout write errors should also reset immediately when cooldown permits.
+var writeFailPolicy = AoaRecovery()
+precondition(writeFailPolicy.failedHello(.writeFailed("pipe broken"), now: 1) == 0 && writeFailPolicy.canReset(now: 1))
 
 // Android answers the third HELLO on the very same accessory pipe.
 let opening = try AoaLink.connect()
 ackOnHello = 3
 try opening.hello()
-precondition(helloTimes.count == 3)
+precondition(helloTimes.count == 3 && !opening.supportsRestart)
 for i in 1..<helloTimes.count {
     let spacing = helloTimes[i] - helloTimes[i-1]
     precondition(spacing >= 0.34 && spacing < 0.9)
@@ -196,6 +211,35 @@ do {
 }
 silent.close()
 helloTimes.removeAll()
+
+let refreshed = try AoaLink.connect()
+echoId = 0
+ackOnHello = 1
+try refreshed.hello()
+precondition(refreshed.supportsRestart)
+for i in 2...6 {
+    let old = echoId
+    staleAck = true
+    ackOnHello = i
+    try refreshed.restartSession()
+    precondition(echoId != old && echoId != 0 && helloTimes.count == i)
+}
+ackOnHello = nil
+do {
+    try refreshed.restartSession()
+    preconditionFailure("Missing ACK did not fail restart")
+} catch AoaHelloError.noAck {
+    precondition(helloTimes.count == 7)
+}
+refreshed.close()
+let life = HelperState()
+precondition(life.publish(fast: true) {} && life.generation == 1)
+precondition(life.requestRestart() && !life.requestRestart())
+precondition(life.takeRestart() && !life.takeRestart())
+life.beginStop()
+precondition(!life.publish(fast: true) { fatalError("late reader") })
+precondition(!life.requestRestart())
+print("Passed repeated nonce refresh, legacy peer, single-shot timeout and stop during restart.")
 
 // Independent contiguous reference using the original wire pseudo-headers.
 func reference(_ bytes: [UInt8]) -> UInt16 {
@@ -338,6 +382,15 @@ for v6 in [false, true] {
         precondition(engine.flowCount == 1 && link.opens == [uid] && replies == [6,17,17])
         engine.receive(Frame(type: SpefiProto.udpClose, id: uid, payload: []))
         precondition(engine.flowCount == 0)
+        syn[h+13] = 2
+        engine.ingest(ip: syn)
+        engine.ingest(ip: udp)
+        engine.pauseForRestart()
+        let next = engine.retireFlows()
+        precondition(engine.flowCount == 0 && next == 5 && replies.last == 6)
+        let fresh = NatEngine(link: link, initialFlowId: next)
+        fresh.ingest(ip: udp)
+        precondition(link.opens.last == next)
     }
 }
 print("Passed rolling RTT and dual-stack TCP/UDP tuple isolation.")

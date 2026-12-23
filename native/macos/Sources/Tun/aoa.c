@@ -9,11 +9,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <pthread.h>
 
 #define GOOGLE_VID 0x18D1
 #define APPLE_VID 0x05AC
+
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
 
 struct SpefiAoa {
     IOUSBDeviceInterface500 **dev;
@@ -248,7 +255,16 @@ static IOUSBInterfaceInterface500 **claim_interface0(
     return found;
 }
 
-static IOUSBDeviceInterface500 **find_accessory_device(int *seen, IOReturn *kr_out) {
+static uint32_t device_location(io_service_t svc) {
+    CFTypeRef value = IORegistryEntryCreateCFProperty(svc, CFSTR("locationID"), kCFAllocatorDefault, 0);
+    int64_t number = 0;
+    if (value && CFGetTypeID(value) == CFNumberGetTypeID())
+        CFNumberGetValue((CFNumberRef)value, kCFNumberSInt64Type, &number);
+    if (value) CFRelease(value);
+    return (uint32_t)number;
+}
+
+static IOUSBDeviceInterface500 **find_accessory_device(int *seen, IOReturn *kr_out, uint64_t *entry_id_out, uint32_t *location) {
     CFMutableDictionaryRef matching = IOServiceMatching(kIOUSBDeviceClassName);
     io_iterator_t iter = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) != kIOReturnSuccess) return NULL;
@@ -261,6 +277,13 @@ static IOUSBDeviceInterface500 **find_accessory_device(int *seen, IOReturn *kr_o
             IOReturn kr = kIOReturnSuccess;
             dev = open_device(svc, 1, &kr);
             if (dev == NULL) dev = open_device(svc, 0, &kr);
+            if (dev != NULL && entry_id_out != NULL) {
+                *location = device_location(svc);
+                uint64_t eid = 0;
+                if (IORegistryEntryGetRegistryEntryID(svc, &eid) == kIOReturnSuccess) {
+                    *entry_id_out = eid;
+                }
+            }
             if (dev == NULL && kr_out != NULL) *kr_out = kr;
         }
         IOObjectRelease(svc);
@@ -270,11 +293,42 @@ static IOUSBDeviceInterface500 **find_accessory_device(int *seen, IOReturn *kr_o
     return dev;
 }
 
+// An empty bus or failed scan is not evidence that the phone is ready.
+static uint64_t replacement_at(uint32_t location, uint64_t old_id, int *normal) {
+    io_iterator_t iter = 0;
+    if (!location || IOServiceGetMatchingServices(kIOMainPortDefault,
+        IOServiceMatching(kIOUSBDeviceClassName), &iter) != kIOReturnSuccess) return 0;
+    io_service_t svc;
+    uint64_t replacement = 0;
+    int invalid = 0;
+    while ((svc = IOIteratorNext(iter))) {
+        if (device_location(svc) == location) {
+            uint64_t eid = 0;
+            int vid = 0, pid = 0;
+            if (IORegistryEntryGetRegistryEntryID(svc, &eid) != kIOReturnSuccess ||
+                !eid || eid == old_id || replacement || !vid_pid(svc, &vid, &pid)) {
+                invalid = 1;
+            } else if (vid == GOOGLE_VID && is_accessory_pid(pid)) {
+                replacement = eid;
+            } else if (vid && vid != APPLE_VID && !is_non_phone_class(svc)) {
+                replacement = eid;
+                *normal = 1;
+            }
+        }
+        IOObjectRelease(svc);
+    }
+    if (!IOIteratorIsValid(iter)) invalid = 1;
+    IOObjectRelease(iter);
+    return invalid ? 0 : replacement;
+}
+
 int spefi_aoa_reset(int *kr_out) {
     if (kr_out) *kr_out = kIOReturnSuccess;
     IOReturn open_kr = kIOReturnSuccess;
     int seen = 0;
-    IOUSBDeviceInterface500 **dev = find_accessory_device(&seen, &open_kr);
+    uint64_t old_entry_id = 0;
+    uint32_t location = 0;
+    IOUSBDeviceInterface500 **dev = find_accessory_device(&seen, &open_kr, &old_entry_id, &location);
     if (dev == NULL) {
         if (seen) {
             if (kr_out) *kr_out = (int)open_kr;
@@ -286,7 +340,24 @@ int spefi_aoa_reset(int *kr_out) {
     close_device(dev);
     if (kr_out) *kr_out = (int)result;
     if (result != kIOReturnSuccess) return -1;
-    usleep(1200000);
+
+    // Require continuous visibility on the same port. If identity is unknown,
+    // retain the original conservative 1.2 s settling window.
+    const int64_t start = monotonic_ms();
+    int64_t since = start;
+    uint64_t tracked = 0;
+    for (int tick = 0; tick < 24; tick++) {
+        usleep(50000);
+        int normal = 0;
+        uint64_t current = old_entry_id ? replacement_at(location, old_entry_id, &normal) : 0;
+        int64_t now = monotonic_ms();
+        if (current && normal) break;
+        if (current != tracked) {
+            tracked = current;
+            since = now;
+        }
+        if ((tracked && now - since >= 550) || now - start >= 1200) break;
+    }
     return 1;
 }
 
@@ -294,7 +365,7 @@ int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
     *out = NULL;
     int seen = 0;
     IOReturn open_kr = kIOReturnSuccess;
-    IOUSBDeviceInterface500 **dev = find_accessory_device(&seen, &open_kr);
+    IOUSBDeviceInterface500 **dev = find_accessory_device(&seen, &open_kr, NULL, NULL);
     if (dev == NULL) {
         if (seen) {
             char msg[256];
@@ -333,9 +404,9 @@ int spefi_aoa_connect(SpefiAoa **out, char *err, int err_len) {
             set_err(err, err_len, "Waiting for an Android USB data connection. Unlock the phone and check the cable.");
             return 1;
         }
-        for (int i = 0; i < 40 && dev == NULL; i++) {
-            usleep(200000);
-            dev = find_accessory_device(&seen, &open_kr);
+        for (int i = 0; i < 160 && dev == NULL; i++) {
+            usleep(50000);
+            dev = find_accessory_device(&seen, &open_kr, NULL, NULL);
         }
         if (dev == NULL) {
             if (seen) {
@@ -426,12 +497,19 @@ int spefi_aoa_read(SpefiAoa *dev, void *buf, int cap, int timeout_ms) {
     dev->refs++;
     pthread_mutex_unlock(&dev->mu);
 
+    const int64_t start_ms = monotonic_ms();
     UInt32 size = (UInt32)cap;
     IOReturn kr = (*intf)->ReadPipeTO(intf, pipe, buf, &size, (UInt32)timeout_ms, (UInt32)timeout_ms);
     if (kr == kIOUSBPipeStalled) {
         (*intf)->ClearPipeStallBothEnds(intf, pipe);
-        size = (UInt32)cap;
-        kr = (*intf)->ReadPipeTO(intf, pipe, buf, &size, (UInt32)timeout_ms, (UInt32)timeout_ms);
+        int64_t elapsed = start_ms > 0 ? (monotonic_ms() - start_ms) : 0;
+        int remaining = timeout_ms - (int)elapsed;
+        if (remaining > 0) {
+            size = (UInt32)cap;
+            kr = (*intf)->ReadPipeTO(intf, pipe, buf, &size, (UInt32)remaining, (UInt32)remaining);
+        } else {
+            kr = kIOUSBTransactionTimeout;
+        }
     }
     release_aoa(dev);
     if (kr == kIOReturnSuccess) return (int)size;
@@ -452,6 +530,7 @@ int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
     dev->refs++;
     pthread_mutex_unlock(&dev->mu);
 
+    const int64_t start_ms = monotonic_ms();
     const UInt8 *bytes = (const UInt8 *)buf;
     IOReturn kr = (*intf)->WritePipeTO(
         intf,
@@ -462,13 +541,19 @@ int spefi_aoa_write(SpefiAoa *dev, const void *buf, int len, int timeout_ms) {
         (UInt32)timeout_ms);
     if (kr == kIOUSBPipeStalled) {
         (*intf)->ClearPipeStallBothEnds(intf, pipe);
-        kr = (*intf)->WritePipeTO(
-            intf,
-            pipe,
-            (void *)bytes,
-            (UInt32)len,
-            (UInt32)timeout_ms,
-            (UInt32)timeout_ms);
+        int64_t elapsed = start_ms > 0 ? (monotonic_ms() - start_ms) : 0;
+        int remaining = timeout_ms - (int)elapsed;
+        if (remaining > 0) {
+            kr = (*intf)->WritePipeTO(
+                intf,
+                pipe,
+                (void *)bytes,
+                (UInt32)len,
+                (UInt32)remaining,
+                (UInt32)remaining);
+        } else {
+            kr = kIOUSBTransactionTimeout;
+        }
     }
     pthread_mutex_lock(&dev->mu);
     dev->last_kr = (int)kr;
